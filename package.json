@@ -1,0 +1,19 @@
+{
+  "name": "storeweb",
+  "version": "1.0.0",
+  "private": true,
+  "description": "PC(Windows) / Android 앱 배포 스토어",
+  "type": "module",
+  "main": "server/index.js",
+  "scripts": {
+    "start": "node --no-warnings=ExperimentalWarning server/index.js",
+    "dev": "node --no-warnings=ExperimentalWarning --watch server/index.js"
+  },
+  "engines": {
+    "node": ">=22.13"
+  },
+  "dependencies": {
+    "express": "^5.1.0",
+    "multer": "^2.0.2"
+  }
+}

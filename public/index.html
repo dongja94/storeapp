@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Begent Store — PC · Android 앱 다운로드</title>
+  <meta name="description" content="PC(Windows)와 Android 앱을 다운로드하고, 누구나 가입해서 자신의 앱을 배포할 수 있는 스토어">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%232f5bea'/><path d='M9 12h14l-1.5 11h-11z' fill='white'/><path d='M12.5 12a3.5 3.5 0 0 1 7 0' stroke='white' stroke-width='2' fill='none'/></svg>">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="wrap topbar-inner">
+      <a href="#/" class="brand"><span class="brand-mark"></span>Begent Store</a>
+      <nav class="nav" id="nav"></nav>
+    </div>
+  </header>
+  <main class="wrap" id="view" aria-live="polite"></main>
+  <footer class="footer wrap">
+    <span>© Begent Store</span>
+    <span class="muted">등록된 앱은 각 개발자가 직접 올린 파일입니다. 설치 전 SHA-256 값과 출처를 확인하세요.</span>
+  </footer>
+  <div id="toast" class="toast" role="status"></div>
+  <script src="/app.js"></script>
+</body>
+</html>

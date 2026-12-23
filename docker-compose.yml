@@ -1,0 +1,15 @@
+services:
+  storeweb:
+    build: .
+    image: storeweb-server
+    container_name: storeweb
+    restart: unless-stopped
+    environment:
+      MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-1024}
+    ports:
+      - "127.0.0.1:${HOST_PORT:-8097}:3000"
+    volumes:
+      - storeweb-data:/data
+
+volumes:
+  storeweb-data:
