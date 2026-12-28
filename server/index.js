@@ -191,7 +191,7 @@ app.use((req, res, next) => {
 
 // 인증: API 토큰(Authorization: Bearer st_...) 또는 세션 쿠키
 const toUser = (row) => ({ id: row.id, username: row.username, email: row.email, isAdmin: Boolean(row.is_admin), sso: Boolean(row.sso_sub) });
-app.use((req, _res, next) => {
+app.use((req, res, next) => {
   req.user = null;
   const auth = req.get('Authorization') || '';
   const bearer = auth.match(/^Bearer\s+(st_[A-Za-z0-9_-]{20,100})$/);
@@ -207,7 +207,14 @@ app.use((req, _res, next) => {
   const token = parseCookies(req.headers.cookie).sid;
   if (token && /^[a-f0-9]{64}$/.test(token)) {
     const row = db.prepare(`SELECT u.*, s.expires_at FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ?`).get(token);
-    if (row && row.expires_at > now()) { req.user = toUser(row); req.sid = token; }
+    if (row && row.expires_at > now()) {
+      req.user = toUser(row); req.sid = token;
+      // 쓰는 동안은 로그인이 계속 유지되게: 남은 기간이 절반 아래로 내려가면 다시 30일로 늘린다
+      if (row.expires_at - now() < (SESSION_DAYS / 2) * 86400000) {
+        db.prepare('UPDATE sessions SET expires_at = ? WHERE token = ?').run(now() + SESSION_DAYS * 86400000, token);
+        setSessionCookie(req, res, token, SESSION_DAYS * 86400);
+      }
+    }
   }
   next();
 });
@@ -288,15 +295,27 @@ const ssoErrorPage = (res, message) => res.status(400).type('html').set('Cache-C
 <p><a class="btn btn-primary" style="color:#fff" href="/auth/sso/start">다시 시도</a> <a class="btn" href="/">처음으로</a></p></div></main></body></html>`);
 
 // 로그인 시작: ?return=/#/my 처럼 돌아올 경로 (SPA hash 포함)
+// ?prompt=none: 조용한 로그인. SSO 에 로그인돼 있으면 화면 없이 통과, 아니면 return 경로로 조용히 돌아온다
+const safeReturn = (p) => { const v = String(p || '/'); return v.startsWith('/') && !v.startsWith('//') && !v.includes('\\') ? v : '/'; };
 app.get('/auth/sso/start', (req, res) => {
   if (!SSO_ENABLED) return ssoErrorPage(res, 'Begent 계정 로그인이 설정되지 않았습니다 (SSO_CLIENT_ID).');
-  const { url, txCookie } = sso.startLogin({ redirectUri: SSO_REDIRECT, returnTo: String(req.query.return || '/') });
+  const returnTo = safeReturn(req.query.return);
+  const silent = req.query.prompt === 'none';
+  const { url, txCookie } = sso.startLogin({ redirectUri: SSO_REDIRECT, returnTo, prompt: silent ? 'none' : undefined });
   addCookie(req, res, 'sso_tx', txCookie, { path: '/auth/sso', maxAge: 600 });
+  addCookie(req, res, 'sso_silent', silent ? encodeURIComponent(returnTo) : '', { path: '/auth/sso', maxAge: silent ? 600 : 0 });
   res.set('Cache-Control', 'no-store').redirect(302, url);
 });
 
 app.get('/auth/sso/callback', wrap(async (req, res) => {
   let claims, returnTo;
+  const silentReturn = parseCookies(req.headers.cookie).sso_silent;
+  addCookie(req, res, 'sso_silent', '', { path: '/auth/sso', maxAge: 0 });
+  // 조용한 로그인이 실패(SSO 에 로그인돼 있지 않음)하면 오류 화면 없이 원래 페이지로
+  if (silentReturn && req.query.error) {
+    addCookie(req, res, 'sso_tx', '', { path: '/auth/sso', maxAge: 0 });
+    return res.set('Cache-Control', 'no-store').redirect(302, safeReturn(silentReturn));
+  }
   try {
     ({ claims, returnTo } = await sso.finishLogin({ query: req.query, txCookie: parseCookies(req.headers.cookie).sso_tx, redirectUri: SSO_REDIRECT }));
   } catch (e) {
@@ -331,9 +350,8 @@ app.post('/auth/sso/webhook', express.text({ type: '*/*', limit: '256kb' }), (re
       db.prepare("UPDATE users SET sso_sub = NULL, password_hash = '!sso' WHERE id = ?").run(user.id);
     } else if (ev.type === 'user.updated') {
       syncSsoProfile(user, ev.data);
-    } else if (ev.type === 'user.logout') {
-      db.prepare('DELETE FROM sessions WHERE user_id = ?').run(user.id);   // 웹 로그인만. API 토큰은 유지
     }
+    // user.logout(다른 앱이나 SSO 화면에서 로그아웃)은 무시한다. 스토어 로그인은 스토어에서 로그아웃할 때까지 유지.
   }
   res.status(200).end();
 });

@@ -45,7 +45,8 @@ Android·PC 앱이 스토어의 최신 버전을 확인하고, 새 버전이면 
 - 처음 들어온 SSO 사용자는 `#/sso-link` 에서 **기존 계정 연결**(예전 아이디·비밀번호 1회 확인) 또는 **새로 시작**을 고른다. 대기 정보는 HMAC 서명 쿠키 `sso_pending`(10분). 이메일이 같다고 자동 연결하지 않는다.
   - API: `GET /api/auth/sso/pending`, `POST /api/auth/sso/link {mode: 'existing', login, password} | {mode: 'new'}`
   - 새 사용자의 `password_hash` 는 `'!sso'`(비밀번호 로그인 불가). 아이디는 `preferred_username`, 겹치면 `_2`… 이메일이 없거나 이미 쓰이면 `<sub>@sso.invalid` (화면에는 안 보임).
-- `POST /auth/sso/webhook` (서명 검증): `user.updated` → 이메일 갱신, `user.logout` → 웹 세션 삭제, `user.deleted` → 세션·API 토큰 삭제 + 연결 해제(로그인 불가, 올린 항목은 남김).
+- `POST /auth/sso/webhook` (서명 검증): `user.updated` → 이메일 갱신, `user.deleted` → 세션·API 토큰 삭제 + 연결 해제(로그인 불가, 올린 항목은 남김). `user.logout`(다른 앱·SSO 화면에서 로그아웃)은 **무시**한다 — 스토어 로그인은 스토어에서 로그아웃할 때까지 유지.
+- 로그인 유지: 세션 30일, 남은 기간이 15일 아래로 내려가면 쓰는 동안 다시 30일로 연장. 세션이 없더라도 이 브라우저에서 Begent 계정으로 로그인한 적이 있으면(localStorage `ssoRemember`) SPA 가 `/auth/sso/start?prompt=none` 으로 **조용히 다시 로그인**한다 (탭마다 1회, SSO 세션이 없으면 오류 화면 없이 원래 페이지로). 스토어에서 직접 로그아웃하면 이 표시를 지운다.
 - 로그아웃은 앱 세션을 지우고 SSO `/logout` 으로 이동.
 - `/api/auth/register`, `/api/auth/password` 는 410. `/api/auth/login`(아이디·비밀번호)은 **관리자 비상용**으로만 남아 있다 (로그인 화면의 "관리자 비상 로그인"). `SSO_CLIENT_ID` 가 없는 개발 환경에서는 모두 허용.
 - Bearer `st_...` API 토큰과 `cli/store.mjs` 는 그대로.

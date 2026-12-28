@@ -104,6 +104,7 @@ function renderNav() {
     document.getElementById('logout').onclick = async () => {
       const r = await api('/api/auth/logout', { method: 'POST' });
       state.user = null;
+      localStorage.removeItem(REMEMBER_KEY);   // 직접 로그아웃하면 자동 로그인하지 않는다
       if (r.redirect) { location.href = r.redirect; return; }   // Begent 계정에서도 로그아웃
       renderNav();
       toast('로그아웃되었습니다.');
@@ -899,10 +900,32 @@ async function pageSsoLink() {
 }
 
 // ---------- boot ----------
+// 이 브라우저에서 Begent 계정으로 로그인한 적이 있으면, 스토어 세션이 없을 때 SSO 에 조용히 물어 다시 로그인한다
+// (SSO 에 로그인돼 있으면 화면 없이 바로 돌아오고, 아니면 그냥 비로그인으로 돌아온다. 탭마다 한 번만 시도)
+const REMEMBER_KEY = 'ssoRemember';
+const SILENT_KEY = 'ssoSilentTried';
+function trySilentLogin() {
+  if (!state.meta.sso.enabled || !localStorage.getItem(REMEMBER_KEY)) return false;
+  if (sessionStorage.getItem(SILENT_KEY)) {
+    localStorage.removeItem(REMEMBER_KEY);   // 이미 시도했는데 실패 → SSO 에서도 로그아웃된 상태
+    return false;
+  }
+  if (/^#\/(sso-link|login)/.test(location.hash)) return false;
+  sessionStorage.setItem(SILENT_KEY, '1');
+  location.replace(`/auth/sso/start?prompt=none&return=${enc('/' + (location.hash || '#/'))}`);
+  return true;
+}
+
 (async () => {
   const [me, meta] = await Promise.all([api('/api/me'), api('/api/meta')]);
   state.user = me.user;
   state.meta = meta;
+  if (me.user) {
+    sessionStorage.removeItem(SILENT_KEY);
+    if (me.user.sso) localStorage.setItem(REMEMBER_KEY, '1');
+  } else if (trySilentLogin()) {
+    return;
+  }
   renderNav();
   window.addEventListener('hashchange', router);
   router();
