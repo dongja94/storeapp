@@ -11,7 +11,7 @@ import { openDb } from './db.js';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 3000);
 const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(__dirname, '..', 'data'));
-const MAX_UPLOAD_MB = Number(process.env.MAX_UPLOAD_MB || 1024);
+const MAX_UPLOAD_MB = Number(process.env.MAX_UPLOAD_MB || 4096);
 const SESSION_DAYS = 30;
 
 const DIRS = {
@@ -24,11 +24,39 @@ for (const d of Object.values(DIRS)) fs.mkdirSync(d, { recursive: true });
 const db = openDb(DATA_DIR);
 const scrypt = promisify(crypto.scrypt);
 
-export const CATEGORIES = ['생산성', '유틸리티', '개발 도구', '게임', '교육', '멀티미디어', '커뮤니케이션', '비즈니스', '기타'];
-const PLATFORM_EXT = {
-  windows: ['.exe', '.msi', '.msix', '.zip', '.7z'],
-  android: ['.apk'],
+// 항목 종류별 카테고리와 허용 플랫폼
+const KINDS = {
+  app:   { label: '앱',     platforms: ['windows', 'android', 'web'],
+           categories: ['생산성', '유틸리티', '개발 도구', '게임', '교육', '멀티미디어', '커뮤니케이션', '비즈니스', '기타'] },
+  ebook: { label: '전자책', platforms: ['ebook'],
+           categories: ['소설', '에세이', '인문·사회', '경제·경영', '자기계발', 'IT·컴퓨터', '과학', '학습·교재', '만화', '어린이', '기타'] },
+  music: { label: '음악',   platforms: ['music'],
+           categories: ['K-POP', '발라드', '팝', '록·인디', '힙합·R&B', '일렉트로닉', '재즈', '클래식', 'OST', '뉴에이지', '기타'] },
+  video: { label: '동영상', platforms: ['video'],
+           categories: ['강의·교육', '튜토리얼', '다큐멘터리', '영화·단편', '애니메이션', '뮤직비디오', '브이로그', '게임', '기타'] },
 };
+// 파일 확장자 → 다운로드/재생 시 Content-Type
+const PLATFORM_EXT = {
+  windows: { '.exe': 'application/octet-stream', '.msi': 'application/octet-stream', '.msix': 'application/octet-stream',
+             '.zip': 'application/zip', '.7z': 'application/x-7z-compressed' },
+  android: { '.apk': 'application/vnd.android.package-archive' },
+  web: {},
+  ebook:   { '.epub': 'application/epub+zip', '.pdf': 'application/pdf', '.mobi': 'application/x-mobipocket-ebook',
+             '.azw3': 'application/vnd.amazon.ebook', '.cbz': 'application/vnd.comicbook+zip', '.txt': 'text/plain; charset=utf-8' },
+  music:   { '.mp3': 'audio/mpeg', '.m4a': 'audio/mp4', '.aac': 'audio/aac', '.flac': 'audio/flac', '.ogg': 'audio/ogg',
+             '.opus': 'audio/ogg', '.wav': 'audio/wav' },
+  video:   { '.mp4': 'video/mp4', '.m4v': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime', '.mkv': 'video/x-matroska' },
+};
+// 브라우저 안에서 바로 열 수 있는 형식 (재생/읽기)
+const INLINE_EXT = new Set(['.pdf', '.txt', '.mp3', '.m4a', '.aac', '.flac', '.ogg', '.opus', '.wav', '.mp4', '.m4v', '.webm', '.mov']);
+// "01 - 제목.mp3", "1. 제목.mp4" → "제목" (번호는 목록 순서로 표시)
+const defaultTitle = (fileName) => {
+  const base = path.basename(fileName, path.extname(fileName));
+  return base.replace(/^\s*\d{1,3}\s*[.\-_)]\s*/, '').trim() || base;
+};
+// 관리자 승인 후 공개되는 콘텐츠 (앱·웹앱은 바로 공개)
+const REVIEWED_PLATFORMS = new Set(['ebook', 'music', 'video']);
+const RIGHTS_MSG = '저작권 확인이 필요합니다. 직접 만들었거나 배포 권한이 있는 콘텐츠인지 확인해 주세요.';
 const ICON_EXT = { 'image/png': '.png', 'image/jpeg': '.jpg', 'image/webp': '.webp' };
 
 // ---------- helpers ----------
@@ -80,7 +108,7 @@ const rmQuiet = (p) => p && fsp.rm(p, { force: true }).catch(() => {});
 
 function appRow(a) {
   return {
-    slug: a.slug, name: a.name, summary: a.summary, description: a.description,
+    slug: a.slug, kind: a.kind, name: a.name, creator: a.creator, summary: a.summary, description: a.description,
     category: a.category, website: a.website,
     icon: a.icon_file ? `/icons/${a.icon_file}` : null,
     owner: a.owner_name, created_at: a.created_at, updated_at: a.updated_at,
@@ -88,26 +116,43 @@ function appRow(a) {
     downloads: a.downloads ?? 0,
   };
 }
-function releaseRow(r) {
+const appRowWithReview = (a) => ({ ...appRow(a), pending: a.pending_count ?? 0, rejected: a.rejected_count ?? 0 });
+function releaseRow(r, withReview = false) {
+  const row = releaseBase(r);
+  if (withReview) Object.assign(row, { status: r.status, review_note: r.review_note, reviewed_at: r.reviewed_at });
+  return row;
+}
+function releaseBase(r) {
+  if (r.platform === 'web') {
+    return {
+      id: r.id, platform: 'web', version: r.version, title: r.title, notes: r.notes,
+      link: r.external_url, downloads: r.downloads, created_at: r.created_at, url: `/go/${r.id}`,
+    };
+  }
+  const ext = path.extname(r.stored_name).toLowerCase();
   return {
-    id: r.id, platform: r.platform, version: r.version, notes: r.notes,
-    file_name: r.file_name, size: r.size, sha256: r.sha256,
+    id: r.id, platform: r.platform, version: r.version, title: r.title, notes: r.notes,
+    file_name: r.file_name, format: ext.slice(1), size: r.size, sha256: r.sha256,
     downloads: r.downloads, created_at: r.created_at, url: `/dl/${r.id}`,
+    stream: INLINE_EXT.has(ext) ? `/media/${r.id}` : null,
   };
 }
 
 const APP_SELECT = `
   SELECT a.*, u.username AS owner_name,
-    (SELECT group_concat(DISTINCT platform) FROM releases r WHERE r.app_id = a.id) AS platforms,
-    (SELECT COALESCE(SUM(downloads),0) FROM releases r WHERE r.app_id = a.id) AS downloads
+    (SELECT group_concat(DISTINCT platform) FROM releases r WHERE r.app_id = a.id AND r.status = 'approved') AS platforms,
+    (SELECT COALESCE(SUM(downloads),0) FROM releases r WHERE r.app_id = a.id AND r.status = 'approved') AS downloads,
+    (SELECT COUNT(*) FROM releases r WHERE r.app_id = a.id AND r.status = 'pending') AS pending_count,
+    (SELECT COUNT(*) FROM releases r WHERE r.app_id = a.id AND r.status = 'rejected') AS rejected_count
   FROM apps a JOIN users u ON u.id = a.owner_id`;
 
 function getOwnedApp(req, slug) {
   const app = db.prepare('SELECT * FROM apps WHERE slug = ?').get(slug);
-  if (!app) throw new HttpError(404, '앱을 찾을 수 없습니다.');
-  if (!canManage(req, app)) throw new HttpError(403, '이 앱을 관리할 권한이 없습니다.');
+  if (!app) throw new HttpError(404, '항목을 찾을 수 없습니다.');
+  if (!canManage(req, app)) throw new HttpError(403, '이 항목을 관리할 권한이 없습니다.');
   return app;
 }
+const requireAdmin = (req, _res, next) => (req.user?.isAdmin ? next() : next(new HttpError(403, '관리자만 할 수 있습니다.')));
 const canManage = (req, app) => Boolean(req.user && (req.user.isAdmin || app.owner_id === req.user.id));
 
 // 간단한 로그인 시도 제한 (IP 기준, 15분에 20회)
@@ -217,22 +262,47 @@ app.post('/api/auth/logout', (req, res) => {
   res.json({ ok: true });
 });
 
-app.get('/api/me', (req, res) => res.json({ user: req.user ? { username: req.user.username, email: req.user.email, isAdmin: req.user.isAdmin } : null }));
+// 비밀번호 변경: 현재 비밀번호 확인 후 변경, 이 세션을 뺀 다른 로그인 세션은 모두 끊는다 (API 토큰은 유지)
+app.post('/api/auth/password', requireAuth, wrap(async (req, res) => {
+  rateLimit(req);
+  const current = String(req.body.current ?? '');
+  const next = String(req.body.next ?? '');
+  const row = db.prepare('SELECT password_hash FROM users WHERE id = ?').get(req.user.id);
+  if (!(await verifyPassword(current, row.password_hash))) throw new HttpError(400, '현재 비밀번호가 올바르지 않습니다.');
+  if (next.length < 8 || next.length > 200) throw new HttpError(400, '새 비밀번호는 8자 이상이어야 합니다.');
+  if (next === current) throw new HttpError(400, '새 비밀번호가 현재 비밀번호와 같습니다.');
+  db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(await hashPassword(next), req.user.id);
+  const { changes } = db.prepare('DELETE FROM sessions WHERE user_id = ? AND token != ?').run(req.user.id, req.sid || '');
+  res.json({ ok: true, signedOut: Number(changes) });
+}));
 
-app.get('/api/meta', (_req, res) => res.json({ categories: CATEGORIES, extensions: PLATFORM_EXT, maxUploadMb: MAX_UPLOAD_MB }));
+app.get('/api/me', (req, res) => {
+  if (!req.user) return res.json({ user: null });
+  const user = { username: req.user.username, email: req.user.email, isAdmin: req.user.isAdmin };
+  if (req.user.isAdmin) user.pendingReviews = db.prepare("SELECT COUNT(*) AS n FROM releases WHERE status = 'pending'").get().n;
+  res.json({ user });
+});
 
-// ----- 앱 조회 -----
+app.get('/api/meta', (_req, res) => {
+  const extensions = Object.fromEntries(Object.entries(PLATFORM_EXT).map(([p, m]) => [p, Object.keys(m)]));
+  res.json({ kinds: KINDS, extensions, maxUploadMb: MAX_UPLOAD_MB });
+});
+
+// ----- 조회 -----
+// type: windows | android | web | ebook | music | video  (해당 플랫폼 파일/URL 이 있는 항목)
 app.get('/api/apps', (req, res) => {
-  const where = ['EXISTS (SELECT 1 FROM releases r WHERE r.app_id = a.id)'];
+  const where = ["EXISTS (SELECT 1 FROM releases r WHERE r.app_id = a.id AND r.status = 'approved')"];
   const params = [];
   const q = str(req.query.q, 100);
-  if (q) { where.push('(a.name LIKE ? OR a.summary LIKE ?)'); params.push(`%${q}%`, `%${q}%`); }
-  const platform = req.query.platform;
-  if (platform === 'windows' || platform === 'android') {
-    where.push('EXISTS (SELECT 1 FROM releases r WHERE r.app_id = a.id AND r.platform = ?)'); params.push(platform);
+  if (q) { where.push('(a.name LIKE ? OR a.summary LIKE ? OR a.creator LIKE ?)'); params.push(`%${q}%`, `%${q}%`, `%${q}%`); }
+  const type = req.query.type || req.query.platform;
+  if (PLATFORM_EXT[type]) {
+    where.push("EXISTS (SELECT 1 FROM releases r WHERE r.app_id = a.id AND r.platform = ? AND r.status = 'approved')"); params.push(type);
   }
+  const kind = req.query.kind;
+  if (KINDS[kind]) { where.push('a.kind = ?'); params.push(kind); }
   const category = str(req.query.category, 40);
-  if (category && CATEGORIES.includes(category)) { where.push('a.category = ?'); params.push(category); }
+  if (category) { where.push('a.category = ?'); params.push(category); }
   const order = req.query.sort === 'popular' ? 'downloads DESC' : 'a.updated_at DESC';
   const rows = db.prepare(`${APP_SELECT} WHERE ${where.join(' AND ')} ORDER BY ${order} LIMIT 200`).all(...params);
   res.json({ apps: rows.map(appRow) });
@@ -240,101 +310,191 @@ app.get('/api/apps', (req, res) => {
 
 app.get('/api/apps/:slug', (req, res, next) => {
   const a = db.prepare(`${APP_SELECT} WHERE a.slug = ?`).get(req.params.slug);
-  if (!a) return next(new HttpError(404, '앱을 찾을 수 없습니다.'));
-  const releases = db.prepare('SELECT * FROM releases WHERE app_id = ? ORDER BY created_at DESC').all(a.id);
-  res.json({ app: appRow(a), releases: releases.map(releaseRow), isOwner: canManage(req, a) });
+  if (!a) return next(new HttpError(404, '항목을 찾을 수 없습니다.'));
+  // 앱은 최신 버전부터, 음악/동영상/전자책은 올린 순서(트랙·회차 순)대로
+  const order = a.kind === 'app' ? 'created_at DESC, id DESC' : 'id ASC';
+  // 승인 전·반려된 파일은 올린 사람과 관리자에게만 보인다
+  const manager = canManage(req, a);
+  const releases = db.prepare(`SELECT * FROM releases WHERE app_id = ? ${manager ? '' : "AND status = 'approved'"} ORDER BY ${order}`).all(a.id);
+  res.json({ app: manager ? appRowWithReview(a) : appRow(a), releases: releases.map((r) => releaseRow(r, manager)), isOwner: manager });
 });
 
-// 내 앱 목록 (관리자는 ?all=1 로 전체 앱)
+// 내 항목 목록 (관리자는 ?all=1 로 전체)
 app.get('/api/my/apps', requireAuth, (req, res) => {
   const all = req.user.isAdmin && req.query.all === '1';
   const rows = all
     ? db.prepare(`${APP_SELECT} ORDER BY a.updated_at DESC`).all()
     : db.prepare(`${APP_SELECT} WHERE a.owner_id = ? ORDER BY a.updated_at DESC`).all(req.user.id);
-  res.json({ apps: rows.map(appRow) });
+  res.json({ apps: rows.map(appRowWithReview) });
 });
 
-// ----- 앱 등록/수정/삭제 -----
+// ----- 콘텐츠 승인 (관리자) -----
+app.get('/api/admin/reviews', requireAuth, requireAdmin, (req, res) => {
+  const status = ['pending', 'rejected', 'approved'].includes(req.query.status) ? req.query.status : 'pending';
+  const order = status === 'pending' ? 'r.created_at ASC, r.id ASC' : 'COALESCE(r.reviewed_at, r.created_at) DESC';
+  const rows = db.prepare(`
+    SELECT r.*, a.slug, a.name AS app_name, a.kind, a.creator, u.username AS owner_name, ru.username AS reviewer_name
+    FROM releases r JOIN apps a ON a.id = r.app_id JOIN users u ON u.id = a.owner_id
+    LEFT JOIN users ru ON ru.id = r.reviewed_by
+    WHERE r.status = ? AND r.platform IN ('ebook', 'music', 'video')
+    ORDER BY ${order} LIMIT 300`).all(status);
+  res.json({
+    status,
+    items: rows.map((r) => ({
+      ...releaseRow(r, true),
+      app: { slug: r.slug, name: r.app_name, kind: r.kind, creator: r.creator, owner: r.owner_name },
+      rights_confirmed_at: r.rights_confirmed_at, reviewer: r.reviewer_name,
+    })),
+  });
+});
+
+// { ids: [..], action: 'approve' | 'reject', note }  — 반려 후 다시 승인, 승인 후 반려(내리기)도 가능
+app.post('/api/admin/reviews', requireAuth, requireAdmin, (req, res) => {
+  const ids = [...new Set((Array.isArray(req.body.ids) ? req.body.ids : [req.body.ids]).map(Number).filter(Number.isInteger))].slice(0, 500);
+  const action = req.body.action;
+  if (!ids.length) throw new HttpError(400, '처리할 파일 id 가 없습니다.');
+  if (!['approve', 'reject'].includes(action)) throw new HttpError(400, "action 은 'approve' 또는 'reject' 여야 합니다.");
+  const note = str(req.body.note, 500) || (action === 'reject' ? '저작권 등 권리 관계를 확인할 수 없어 승인되지 않았습니다.' : '');
+  const status = action === 'approve' ? 'approved' : 'rejected';
+  const t = now();
+  const upd = db.prepare(`UPDATE releases SET status = ?, review_note = ?, reviewed_at = ?, reviewed_by = ?
+                          WHERE id = ? AND platform IN ('ebook', 'music', 'video')`);
+  let changed = 0;
+  db.exec('BEGIN');
+  try {
+    for (const id of ids) changed += Number(upd.run(status, note, t, req.user.id, id).changes);
+    db.exec('COMMIT');
+  } catch (e) { db.exec('ROLLBACK'); throw e; }
+  if (action === 'approve' && changed) {
+    db.prepare(`UPDATE apps SET updated_at = ? WHERE id IN (SELECT app_id FROM releases WHERE id IN (${ids.map(() => '?').join(',')}))`).run(t, ...ids);
+  }
+  res.json({ ok: true, changed, status });
+});
+
+// ----- 항목 등록/수정/삭제 -----
 async function saveIcon(file) {
   if (!file) return null;
   const ext = ICON_EXT[file.mimetype];
-  if (!ext) { await rmQuiet(file.path); throw new HttpError(400, '아이콘은 PNG, JPG, WEBP 이미지만 가능합니다.'); }
-  if (file.size > 2 * 1024 * 1024) { await rmQuiet(file.path); throw new HttpError(400, '아이콘은 2MB 이하여야 합니다.'); }
+  if (!ext) { await rmQuiet(file.path); throw new HttpError(400, '아이콘/표지는 PNG, JPG, WEBP 이미지만 가능합니다.'); }
+  if (file.size > 5 * 1024 * 1024) { await rmQuiet(file.path); throw new HttpError(400, '아이콘/표지는 5MB 이하여야 합니다.'); }
   const name = crypto.randomBytes(12).toString('hex') + ext;
   await fsp.rename(file.path, path.join(DIRS.icons, name));
   return name;
 }
 
-function readAppFields(body) {
+function readAppFields(body, kind) {
+  const cats = KINDS[kind].categories;
   const f = {
-    name: str(body.name, 60),
+    name: str(body.name, 80),
+    creator: str(body.creator, 80),
     summary: str(body.summary, 140),
     description: str(body.description, 10000),
-    category: CATEGORIES.includes(body.category) ? body.category : '기타',
+    category: str(body.category, 40) || '기타',
     website: str(body.website, 300),
   };
-  if (!f.name) throw new HttpError(400, '앱 이름을 입력해 주세요.');
+  if (!f.name) throw new HttpError(400, '이름(제목)을 입력해 주세요.');
+  if (!cats.includes(f.category)) throw new HttpError(400, `카테고리는 다음 중 하나여야 합니다: ${cats.join(', ')}`);
   if (f.website && !/^https?:\/\//i.test(f.website)) throw new HttpError(400, '웹사이트 주소는 http:// 또는 https:// 로 시작해야 합니다.');
   return f;
 }
 
 app.post('/api/apps', requireAuth, upload.single('icon'), wrap(async (req, res) => {
-  let f;
-  try { f = readAppFields(req.body); } catch (e) { await rmQuiet(req.file?.path); throw e; }
+  let f, kind;
+  try {
+    kind = req.body.kind || 'app';
+    if (!KINDS[kind]) throw new HttpError(400, '종류는 app, ebook, music, video 중 하나여야 합니다.');
+    f = readAppFields(req.body, kind);
+  } catch (e) { await rmQuiet(req.file?.path); throw e; }
   const icon = await saveIcon(req.file);
   const slug = makeSlug(f.name);
   const t = now();
-  db.prepare(`INSERT INTO apps (owner_id, slug, name, summary, description, category, website, icon_file, created_at, updated_at)
-              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(req.user.id, slug, f.name, f.summary, f.description, f.category, f.website, icon, t, t);
+  db.prepare(`INSERT INTO apps (owner_id, slug, kind, name, creator, summary, description, category, website, icon_file, created_at, updated_at)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .run(req.user.id, slug, kind, f.name, f.creator, f.summary, f.description, f.category, f.website, icon, t, t);
   res.json({ slug });
 }));
 
 app.put('/api/apps/:slug', requireAuth, upload.single('icon'), wrap(async (req, res) => {
   let a, f;
-  try { a = getOwnedApp(req, req.params.slug); f = readAppFields(req.body); } catch (e) { await rmQuiet(req.file?.path); throw e; }
+  try { a = getOwnedApp(req, req.params.slug); f = readAppFields(req.body, a.kind); } catch (e) { await rmQuiet(req.file?.path); throw e; }
   const icon = await saveIcon(req.file);
-  db.prepare(`UPDATE apps SET name=?, summary=?, description=?, category=?, website=?, icon_file=COALESCE(?, icon_file), updated_at=? WHERE id=?`)
-    .run(f.name, f.summary, f.description, f.category, f.website, icon, now(), a.id);
+  db.prepare(`UPDATE apps SET name=?, creator=?, summary=?, description=?, category=?, website=?, icon_file=COALESCE(?, icon_file), updated_at=? WHERE id=?`)
+    .run(f.name, f.creator, f.summary, f.description, f.category, f.website, icon, now(), a.id);
   if (icon && a.icon_file) await rmQuiet(path.join(DIRS.icons, a.icon_file));
   res.json({ slug: a.slug });
 }));
 
 app.delete('/api/apps/:slug', requireAuth, wrap(async (req, res) => {
   const a = getOwnedApp(req, req.params.slug);
-  const files = db.prepare('SELECT stored_name FROM releases WHERE app_id = ?').all(a.id);
+  const files = db.prepare("SELECT stored_name FROM releases WHERE app_id = ? AND stored_name != ''").all(a.id);
   db.prepare('DELETE FROM apps WHERE id = ?').run(a.id);
   await Promise.all(files.map((r) => rmQuiet(path.join(DIRS.files, r.stored_name))));
   if (a.icon_file) await rmQuiet(path.join(DIRS.icons, a.icon_file));
   res.json({ ok: true });
 }));
 
-// ----- 배포 파일 업로드/삭제 -----
+// ----- 배포 파일 업로드 / 웹앱 URL 등록 / 삭제 -----
+const PLATFORM_LABEL = { windows: 'PC(Windows)', android: 'Android', web: '웹앱', ebook: '전자책', music: '음악', video: '동영상' };
+
 app.post('/api/apps/:slug/releases', requireAuth, upload.single('file'), wrap(async (req, res) => {
   const file = req.file;
   try {
     const a = getOwnedApp(req, req.params.slug);
-    if (!file) throw new HttpError(400, '배포 파일을 선택해 주세요.');
-    const platform = req.body.platform;
-    if (!PLATFORM_EXT[platform]) throw new HttpError(400, '플랫폼을 선택해 주세요.');
+    const allowed = KINDS[a.kind].platforms;
+    const platform = req.body.platform || (allowed.length === 1 ? allowed[0] : '');
+    if (!allowed.includes(platform)) throw new HttpError(400, `이 항목에는 ${allowed.map((p) => PLATFORM_LABEL[p]).join(', ')} 만 올릴 수 있습니다.`);
+    const version = str(req.body.version, 40);
+    const notes = str(req.body.notes, 5000);
+    const t = now();
+
+    // 웹앱: 파일 없이 URL 만. 앱마다 하나이며 다시 등록하면 갱신된다.
+    if (platform === 'web') {
+      if (file) await rmQuiet(file.path);
+      const url = str(req.body.url, 1000);
+      let parsed;
+      try { parsed = new URL(url); } catch { /* invalid */ }
+      if (!parsed || !['http:', 'https:'].includes(parsed.protocol)) throw new HttpError(400, '웹앱 주소는 http:// 또는 https:// 로 시작하는 URL 이어야 합니다.');
+      const existing = db.prepare("SELECT id FROM releases WHERE app_id = ? AND platform = 'web'").get(a.id);
+      if (existing) {
+        db.prepare('UPDATE releases SET external_url = ?, version = ?, notes = ?, created_at = ? WHERE id = ?').run(parsed.href, version, notes, t, existing.id);
+      } else {
+        db.prepare(`INSERT INTO releases (app_id, platform, version, notes, external_url, created_at) VALUES (?, 'web', ?, ?, ?, ?)`)
+          .run(a.id, version, notes, parsed.href, t);
+      }
+      db.prepare('UPDATE apps SET updated_at = ? WHERE id = ?').run(t, a.id);
+      return res.json({ ok: true, updated: Boolean(existing) });
+    }
+
+    if (!file) throw new HttpError(400, '올릴 파일을 선택해 주세요.');
     const originalName = Buffer.from(file.originalname, 'latin1').toString('utf8').replace(/[\\/\r\n"]/g, '_').slice(0, 200);
     const ext = path.extname(originalName).toLowerCase();
-    if (!PLATFORM_EXT[platform].includes(ext)) {
-      throw new HttpError(400, `${platform === 'windows' ? 'PC(Windows)' : 'Android'} 배포 파일은 ${PLATFORM_EXT[platform].join(', ')} 형식만 가능합니다.`);
+    const exts = Object.keys(PLATFORM_EXT[platform]);
+    if (!exts.includes(ext)) throw new HttpError(400, `${PLATFORM_LABEL[platform]} 파일은 ${exts.join(', ')} 형식만 가능합니다.`);
+
+    if (platform === 'windows' || platform === 'android') {
+      if (!version) throw new HttpError(400, '버전을 입력해 주세요.');
+      if (db.prepare('SELECT 1 FROM releases WHERE app_id = ? AND platform = ? AND version = ?').get(a.id, platform, version)) {
+        throw new HttpError(409, `이미 같은 플랫폼에 v${version} 이 올라와 있습니다. 버전을 올리거나 기존 파일을 삭제해 주세요.`);
+      }
     }
-    const version = str(req.body.version, 40);
-    if (!version) throw new HttpError(400, '버전을 입력해 주세요.');
-    if (db.prepare('SELECT 1 FROM releases WHERE app_id = ? AND platform = ? AND version = ?').get(a.id, platform, version)) {
-      throw new HttpError(409, `이미 같은 플랫폼에 v${version} 이 올라와 있습니다. 버전을 올리거나 기존 파일을 삭제해 주세요.`);
+    // 콘텐츠는 저작권 확인 필수, 관리자가 아니면 승인 대기로 들어간다
+    const reviewed = REVIEWED_PLATFORMS.has(platform);
+    if (reviewed && !['1', 'true', 'on', 'yes'].includes(String(req.body.rights_confirmed ?? '').toLowerCase())) {
+      throw new HttpError(400, RIGHTS_MSG);
     }
-    const notes = str(req.body.notes, 5000);
+    const status = reviewed && !req.user.isAdmin ? 'pending' : 'approved';
+    // 음악/동영상/전자책: 제목(트랙·회차·권)이 없으면 파일 이름에서
+    const title = str(req.body.title, 200) || (platform === 'windows' || platform === 'android' ? '' : defaultTitle(originalName));
     const sha256 = await sha256File(file.path);
     const stored = crypto.randomBytes(16).toString('hex') + ext;
     await fsp.rename(file.path, path.join(DIRS.files, stored));
-    const t = now();
-    db.prepare(`INSERT INTO releases (app_id, platform, version, notes, file_name, stored_name, size, sha256, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(a.id, platform, version, notes, originalName, stored, file.size, sha256, t);
-    db.prepare('UPDATE apps SET updated_at = ? WHERE id = ?').run(t, a.id);
-    res.json({ ok: true });
+    const { lastInsertRowid } = db.prepare(`INSERT INTO releases (app_id, platform, version, title, notes, file_name, stored_name, size, sha256, created_at,
+                status, rights_confirmed_at, reviewed_at, reviewed_by)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(a.id, platform, version, title, notes, originalName, stored, file.size, sha256, t,
+        status, reviewed ? t : null, reviewed && status === 'approved' ? t : null, reviewed && status === 'approved' ? req.user.id : null);
+    if (status === 'approved') db.prepare('UPDATE apps SET updated_at = ? WHERE id = ?').run(t, a.id);
+    res.json({ ok: true, id: Number(lastInsertRowid), status });
   } catch (e) {
     await rmQuiet(file?.path);
     throw e;
@@ -343,28 +503,53 @@ app.post('/api/apps/:slug/releases', requireAuth, upload.single('file'), wrap(as
 
 app.delete('/api/releases/:id', requireAuth, wrap(async (req, res) => {
   const r = db.prepare('SELECT r.*, a.owner_id FROM releases r JOIN apps a ON a.id = r.app_id WHERE r.id = ?').get(Number(req.params.id));
-  if (!r) throw new HttpError(404, '배포 파일을 찾을 수 없습니다.');
+  if (!r) throw new HttpError(404, '파일을 찾을 수 없습니다.');
   if (!canManage(req, r)) throw new HttpError(403, '권한이 없습니다.');
   db.prepare('DELETE FROM releases WHERE id = ?').run(r.id);
-  await rmQuiet(path.join(DIRS.files, r.stored_name));
+  if (r.stored_name) await rmQuiet(path.join(DIRS.files, r.stored_name));
   res.json({ ok: true });
 }));
 
-// ----- 다운로드 -----
+// ----- 다운로드 / 재생 / 웹앱 이동 -----
+const getRelease = (id) => db.prepare('SELECT r.*, a.owner_id FROM releases r JOIN apps a ON a.id = r.app_id WHERE r.id = ?').get(Number(id));
+// 승인되지 않은 파일은 올린 사람과 관리자만 (미리 보기·검토용)
+const canAccess = (req, r) => r.status === 'approved' || canManage(req, r);
+const mimeOf = (r) => PLATFORM_EXT[r.platform]?.[path.extname(r.stored_name).toLowerCase()] || 'application/octet-stream';
+
 app.get('/dl/:id', (req, res, next) => {
-  const r = db.prepare('SELECT * FROM releases WHERE id = ?').get(Number(req.params.id));
-  if (!r) return next(new HttpError(404, '파일을 찾을 수 없습니다.'));
-  db.prepare('UPDATE releases SET downloads = downloads + 1 WHERE id = ?').run(r.id);
-  const type = r.platform === 'android' ? 'application/vnd.android.package-archive' : 'application/octet-stream';
-  res.setHeader('Content-Type', type);
+  const r = getRelease(req.params.id);
+  if (!r || !canAccess(req, r)) return next(new HttpError(404, '파일을 찾을 수 없습니다.'));
+  if (r.platform === 'web') return res.redirect(302, `/go/${r.id}`);
+  if (r.status === 'approved') db.prepare('UPDATE releases SET downloads = downloads + 1 WHERE id = ?').run(r.id);
+  const type = mimeOf(r);
   res.download(path.join(DIRS.files, r.stored_name), r.file_name, { headers: { 'Content-Type': type } }, (err) => {
     if (err && !res.headersSent) next(new HttpError(404, '파일을 찾을 수 없습니다.'));
   });
 });
 
+// 브라우저 안 재생/읽기 (Range 지원). 다운로드 수에는 세지 않는다.
+app.get('/media/:id', (req, res, next) => {
+  const r = getRelease(req.params.id);
+  if (!r || !canAccess(req, r) || !r.stored_name || !INLINE_EXT.has(path.extname(r.stored_name).toLowerCase())) return next(new HttpError(404, '파일을 찾을 수 없습니다.'));
+  res.sendFile(path.join(DIRS.files, r.stored_name), {
+    headers: {
+      'Content-Type': mimeOf(r),
+      'Content-Disposition': `inline; filename*=UTF-8''${encodeURIComponent(r.file_name)}`,
+      'Cache-Control': r.status === 'approved' ? 'private, max-age=3600' : 'private, no-store',
+    },
+  }, (err) => { if (err && !res.headersSent) next(new HttpError(404, '파일을 찾을 수 없습니다.')); });
+});
+
+app.get('/go/:id', (req, res, next) => {
+  const r = getRelease(req.params.id);
+  if (!r || r.platform !== 'web') return next(new HttpError(404, '웹앱을 찾을 수 없습니다.'));
+  db.prepare('UPDATE releases SET downloads = downloads + 1 WHERE id = ?').run(r.id);
+  res.redirect(302, r.external_url);
+});
+
 app.use('/icons', express.static(DIRS.icons, { maxAge: '30d', immutable: true, fallthrough: false }));
 app.use(express.static(path.join(__dirname, '..', 'public'), { index: 'index.html' }));
-app.get(/^\/(?!api\/|dl\/|icons\/).*/, (_req, res) => res.sendFile(path.join(__dirname, '..', 'public', 'index.html')));
+app.get(/^\/(?!api\/|dl\/|media\/|go\/|icons\/).*/, (_req, res) => res.sendFile(path.join(__dirname, '..', 'public', 'index.html')));
 
 // 에러 처리
 app.use((err, req, res, _next) => {
