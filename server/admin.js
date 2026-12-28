@@ -4,6 +4,9 @@
 //   docker exec storeweb node --no-warnings server/admin.js token <username> [이름]
 //   docker exec storeweb node --no-warnings server/admin.js tokens <username>
 //   docker exec storeweb node --no-warnings server/admin.js revoke-tokens <username>
+//   docker exec storeweb node --no-warnings server/admin.js users
+//   docker exec storeweb node --no-warnings server/admin.js unlink-sso <username>
+// 로그인은 Begent 계정(SSO). create-admin / reset-password 의 비밀번호는 관리자 비상 로그인용이다.
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -67,7 +70,19 @@ switch (cmd) {
     console.log(db.prepare('DELETE FROM api_tokens WHERE user_id = ?').run(u.id).changes, '개 토큰 폐기');
     break;
   }
+  case 'users': {
+    console.table(db.prepare("SELECT id, username, email, is_admin, sso_sub IS NOT NULL AS sso, (SELECT COUNT(*) FROM apps WHERE owner_id = users.id) AS apps FROM users ORDER BY id").all());
+    break;
+  }
+  case 'unlink-sso': {
+    // 잘못 연결된 Begent 계정을 끊는다. 그 사람은 다음 로그인 때 다시 "기존 계정 연결 / 새로 시작" 을 고른다
+    const u = getUser(a1);
+    db.prepare('UPDATE users SET sso_sub = NULL WHERE id = ?').run(u.id);
+    db.prepare('DELETE FROM sessions WHERE user_id = ?').run(u.id);
+    console.log(`${u.username} 의 Begent 계정 연결을 끊었습니다.`);
+    break;
+  }
   default:
-    console.error('commands: create-admin | reset-password | token | tokens | revoke-tokens');
+    console.error('commands: create-admin | reset-password | token | tokens | revoke-tokens | users | unlink-sso');
     process.exit(1);
 }

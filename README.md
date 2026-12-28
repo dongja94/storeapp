@@ -1,6 +1,6 @@
 # Begent Store (storeweb)
 
-앱(PC·Android·웹앱), 전자책, 음악, 동영상을 내려받거나 바로 재생하는 스토어. 누구나 가입한 뒤 항목을 등록하고 파일을 올릴 수 있다.
+앱(PC·Android·웹앱), 전자책, 음악, 동영상을 내려받거나 바로 재생하는 스토어. 누구나 Begent 계정으로 로그인한 뒤 항목을 등록하고 파일을 올릴 수 있다.
 
 - 서버: Node 24 + Express 5 + 내장 SQLite(`node:sqlite`) + multer
 - 프런트: `public/` 의 의존성 없는 SPA (hash 라우팅)
@@ -27,12 +27,30 @@
 - API: `GET /api/admin/reviews?status=pending|rejected|approved`, `POST /api/admin/reviews {ids, action: approve|reject, note}`
 - 마이그레이션 전부터 있던 파일은 `approved` 로 유지된다.
 
+## 로그인: Begent 계정 (SSO)
+
+로그인·가입·비밀번호·탈퇴는 [Begent SSO](https://sso.begentgroup.com) (OIDC, Authorization Code + PKCE) 에서 한다. 연동 계약은 `../ssologin/docs/SSO_INTEGRATION_GUIDE.md`.
+
+- `server/sso.js` — 가이드 §3.1 모듈 그대로. `users.sso_sub` = SSO 의 `sub`.
+- `GET /auth/sso/start?return=/#/...` → SSO → `GET /auth/sso/callback` → 원래 쓰던 `sid` 세션 쿠키 발급.
+- 처음 들어온 SSO 사용자는 `#/sso-link` 에서 **기존 계정 연결**(예전 아이디·비밀번호 1회 확인) 또는 **새로 시작**을 고른다. 대기 정보는 HMAC 서명 쿠키 `sso_pending`(10분). 이메일이 같다고 자동 연결하지 않는다.
+  - API: `GET /api/auth/sso/pending`, `POST /api/auth/sso/link {mode: 'existing', login, password} | {mode: 'new'}`
+  - 새 사용자의 `password_hash` 는 `'!sso'`(비밀번호 로그인 불가). 아이디는 `preferred_username`, 겹치면 `_2`… 이메일이 없거나 이미 쓰이면 `<sub>@sso.invalid` (화면에는 안 보임).
+- `POST /auth/sso/webhook` (서명 검증): `user.updated` → 이메일 갱신, `user.logout` → 웹 세션 삭제, `user.deleted` → 세션·API 토큰 삭제 + 연결 해제(로그인 불가, 올린 항목은 남김).
+- 로그아웃은 앱 세션을 지우고 SSO `/logout` 으로 이동.
+- `/api/auth/register`, `/api/auth/password` 는 410. `/api/auth/login`(아이디·비밀번호)은 **관리자 비상용**으로만 남아 있다 (로그인 화면의 "관리자 비상 로그인"). `SSO_CLIENT_ID` 가 없는 개발 환경에서는 모두 허용.
+- Bearer `st_...` API 토큰과 `cli/store.mjs` 는 그대로.
+- 환경 변수: `PUBLIC_URL`, `SSO_ISSUER`, `SSO_CLIENT_ID`, `SSO_CLIENT_SECRET`, `SSO_WEBHOOK_SECRET` — 운영 값은 서버의 `/opt/storeweb/.env` 에만 둔다 (git 금지).
+- SSO client: `storeweb`, redirect `https://store.begentgroup.com/auth/sso/callback`, logout `https://store.begentgroup.com/`, webhook `https://store.begentgroup.com/auth/sso/webhook` (`ssh guest 'sudo docker exec sso node src/cli.js client get storeweb'`).
+
 ## 로컬 실행
 
 ```sh
 npm install
-npm run dev        # http://localhost:3000
+npm run dev        # http://localhost:3000  (SSO 미설정: 아이디 로그인)
 ```
+
+SSO 까지 로컬에서 쓰려면 SSO client 에 `http://localhost:3000/auth/sso/callback` 을 redirect 로 추가하고 `PUBLIC_URL=http://localhost:3000 SSO_CLIENT_ID=... SSO_CLIENT_SECRET=... npm run dev`.
 
 ## 운영 (store.begentgroup.com)
 
@@ -43,7 +61,7 @@ npm run dev        # http://localhost:3000
 재배포:
 
 ```sh
-tar czf - --exclude=node_modules --exclude=data package.json package-lock.json Dockerfile docker-compose.yml .dockerignore server public deploy \
+tar czf - --exclude=node_modules --exclude=data --exclude=.env package.json package-lock.json Dockerfile docker-compose.yml .dockerignore server public deploy \
   | ssh guest 'tar xzf - -C /opt/storeweb && cd /opt/storeweb && sudo docker compose up -d --build'
 ```
 
@@ -51,6 +69,7 @@ tar czf - --exclude=node_modules --exclude=data package.json package-lock.json D
 
 ## 관리자 · API 토큰
 
+- 관리자 지정은 서버 CLI 로만 한다. SSO 로 들어온 사람도 `create-admin <username> <email>` 로 기존 사용자에게 권한을 줄 수 있다.
 - 관리자(`is_admin`)는 모든 앱을 수정·삭제할 수 있고, 웹의 "전체 관리"에서 전체 목록을, "승인 대기"(`#/review`)에서 콘텐츠 승인을 처리한다.
 - API 는 `Authorization: Bearer st_...` 토큰으로도 인증된다 (CSRF 헤더 불필요). DB 에는 토큰의 SHA-256 만 저장.
 - 서버 관리 명령 (`server/admin.js`):
@@ -61,6 +80,8 @@ ssh guest 'sudo docker exec storeweb node --no-warnings server/admin.js reset-pa
 ssh guest 'sudo docker exec storeweb node --no-warnings server/admin.js token <username> [이름]'
 ssh guest 'sudo docker exec storeweb node --no-warnings server/admin.js tokens <username>'
 ssh guest 'sudo docker exec storeweb node --no-warnings server/admin.js revoke-tokens <username>'
+ssh guest 'sudo docker exec storeweb node --no-warnings server/admin.js users'                 # 사용자·SSO 연결 여부
+ssh guest 'sudo docker exec storeweb node --no-warnings server/admin.js unlink-sso <username>' # 잘못된 SSO 연결 끊기
 ```
 
 ## 배포 CLI

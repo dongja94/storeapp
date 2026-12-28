@@ -6,6 +6,12 @@ services:
     restart: unless-stopped
     environment:
       MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-4096}
+      PUBLIC_URL: ${PUBLIC_URL:-https://store.begentgroup.com}
+      # Begent SSO (값은 서버의 /opt/storeweb/.env 에만 둔다. git 에 넣지 않는다)
+      SSO_ISSUER: ${SSO_ISSUER:-https://sso.begentgroup.com}
+      SSO_CLIENT_ID: ${SSO_CLIENT_ID:-}
+      SSO_CLIENT_SECRET: ${SSO_CLIENT_SECRET:-}
+      SSO_WEBHOOK_SECRET: ${SSO_WEBHOOK_SECRET:-}
     ports:
       - "127.0.0.1:${HOST_PORT:-8097}:3000"
     volumes:

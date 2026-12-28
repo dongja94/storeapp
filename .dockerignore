@@ -3,3 +3,4 @@ data
 .git
 deploy
 *.log
+.env

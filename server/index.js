@@ -7,12 +7,17 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { openDb } from './db.js';
+import * as sso from './sso.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 3000);
 const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(__dirname, '..', 'data'));
 const MAX_UPLOAD_MB = Number(process.env.MAX_UPLOAD_MB || 4096);
 const SESSION_DAYS = 30;
+// Begent SSO (sso.begentgroup.com). 비밀 값은 서버의 /opt/storeweb/.env 에만 둔다.
+const PUBLIC_URL = (process.env.PUBLIC_URL || 'https://store.begentgroup.com').replace(/\/$/, '');
+const SSO_REDIRECT = `${PUBLIC_URL}/auth/sso/callback`;   // SSO 에 등록한 값과 정확히 같아야 한다
+const SSO_ENABLED = Boolean(process.env.SSO_CLIENT_ID);
 
 const DIRS = {
   files: path.join(DATA_DIR, 'files'),
@@ -72,6 +77,8 @@ async function hashPassword(pw) {
   return `scrypt$${salt.toString('hex')}$${key.toString('hex')}`;
 }
 async function verifyPassword(pw, stored) {
+  // SSO 로 만든 사용자('!sso')는 로컬 비밀번호가 없다
+  if (!String(stored).startsWith('scrypt$')) return false;
   const [, saltHex, keyHex] = stored.split('$');
   const key = await scrypt(pw, Buffer.from(saltHex, 'hex'), 64);
   return crypto.timingSafeEqual(key, Buffer.from(keyHex, 'hex'));
@@ -85,9 +92,12 @@ function parseCookies(header = '') {
   }
   return out;
 }
-function setSessionCookie(req, res, token, maxAgeSec) {
+function addCookie(req, res, name, value, { path: cookiePath = '/', maxAge }) {
   const secure = req.secure ? '; Secure' : '';
-  res.setHeader('Set-Cookie', `sid=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSec}${secure}`);
+  res.append('Set-Cookie', `${name}=${value}; Path=${cookiePath}; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secure}`);
+}
+function setSessionCookie(req, res, token, maxAgeSec) {
+  addCookie(req, res, 'sid', token, { maxAge: maxAgeSec });
 }
 
 function makeSlug(name) {
@@ -180,7 +190,7 @@ app.use((req, res, next) => {
 });
 
 // 인증: API 토큰(Authorization: Bearer st_...) 또는 세션 쿠키
-const toUser = (row) => ({ id: row.id, username: row.username, email: row.email, isAdmin: Boolean(row.is_admin) });
+const toUser = (row) => ({ id: row.id, username: row.username, email: row.email, isAdmin: Boolean(row.is_admin), sso: Boolean(row.sso_sub) });
 app.use((req, _res, next) => {
   req.user = null;
   const auth = req.get('Authorization') || '';
@@ -221,33 +231,11 @@ const upload = multer({
   limits: { fileSize: MAX_UPLOAD_MB * 1024 * 1024, files: 1, fields: 20 },
 });
 
-// ----- 인증 -----
-app.post('/api/auth/register', wrap(async (req, res) => {
-  rateLimit(req);
-  const username = str(req.body.username, 32);
-  const email = str(req.body.email, 120);
-  const password = String(req.body.password ?? '');
-  if (!/^[a-zA-Z0-9_.-]{3,32}$/.test(username)) throw new HttpError(400, '아이디는 영문/숫자/._- 3~32자로 입력해 주세요.');
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new HttpError(400, '올바른 이메일을 입력해 주세요.');
-  if (password.length < 8 || password.length > 200) throw new HttpError(400, '비밀번호는 8자 이상이어야 합니다.');
-  if (db.prepare('SELECT 1 FROM users WHERE username = ? OR email = ?').get(username, email)) {
-    throw new HttpError(409, '이미 사용 중인 아이디 또는 이메일입니다.');
-  }
-  const hash = await hashPassword(password);
-  const { lastInsertRowid } = db.prepare('INSERT INTO users (username, email, password_hash, created_at) VALUES (?, ?, ?, ?)').run(username, email, hash, now());
-  startSession(req, res, Number(lastInsertRowid));
-  res.json({ user: { username, email } });
-}));
-
-app.post('/api/auth/login', wrap(async (req, res) => {
-  rateLimit(req);
-  const login = str(req.body.login, 120);
-  const password = String(req.body.password ?? '');
-  const user = db.prepare('SELECT * FROM users WHERE username = ? OR email = ?').get(login, login);
-  if (!user || !(await verifyPassword(password, user.password_hash))) throw new HttpError(401, '아이디 또는 비밀번호가 올바르지 않습니다.');
-  startSession(req, res, user.id);
-  res.json({ user: { username: user.username, email: user.email } });
-}));
+// ----- 인증: Begent 계정(SSO) -----
+// 로그인·가입·비밀번호·탈퇴는 sso.begentgroup.com 에서 한다. 이 앱은 SSO 가 알려 준 sub 로 로컬 사용자를 찾아
+// 원래 쓰던 세션(sid 쿠키)을 발급한다. API 토큰(st_...)은 그대로.
+const SSO_INVALID_EMAIL = '@sso.invalid';   // 이메일이 없거나 이미 다른 계정이 쓰는 SSO 사용자의 자리표시
+const publicEmail = (e) => (e && !e.endsWith(SSO_INVALID_EMAIL) ? e : null);
 
 function startSession(req, res, userId) {
   const token = crypto.randomBytes(32).toString('hex');
@@ -256,36 +244,172 @@ function startSession(req, res, userId) {
   setSessionCookie(req, res, token, SESSION_DAYS * 86400);
 }
 
+// SSO 에서 받은 이메일을 쓸 수 있으면 그것, 아니면 자리표시 (users.email 은 NOT NULL UNIQUE)
+function ssoEmail(claims, exceptUserId = 0) {
+  const e = str(claims.email, 120);
+  if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e) && !db.prepare('SELECT 1 FROM users WHERE email = ? AND id != ?').get(e, exceptUserId)) return e;
+  return null;
+}
+function syncSsoProfile(user, claims) {
+  const e = ssoEmail(claims, user.id);
+  if (e && e.toLowerCase() !== String(user.email).toLowerCase()) db.prepare('UPDATE users SET email = ? WHERE id = ?').run(e, user.id);
+}
+function createSsoUser(p) {
+  const base = String(p.username || '').replace(/[^A-Za-z0-9_.-]/g, '').slice(0, 28);
+  const root = base.length >= 3 ? base : `user_${p.sub.replace(/-/g, '').slice(0, 8)}`;
+  let username = root;
+  for (let n = 2; db.prepare('SELECT 1 FROM users WHERE username = ?').get(username); n++) username = `${root}_${n}`;
+  const email = ssoEmail(p) || `${p.sub}${SSO_INVALID_EMAIL}`;
+  const { lastInsertRowid } = db.prepare("INSERT INTO users (username, email, password_hash, created_at, sso_sub) VALUES (?, ?, '!sso', ?, ?)")
+    .run(username, email, now(), p.sub);
+  return Number(lastInsertRowid);
+}
+
+// 처음 들어온 SSO 사용자의 정보는 "기존 계정 연결 / 새로 시작" 을 고를 때까지 HMAC 서명 쿠키(10분)에 둔다
+const PENDING_KEY = crypto.createHash('sha256').update('storeweb-sso-pending:' + (process.env.SSO_CLIENT_SECRET || crypto.randomBytes(32).toString('hex'))).digest();
+const signPending = (obj) => {
+  const payload = Buffer.from(JSON.stringify({ ...obj, exp: now() + 10 * 60_000 })).toString('base64url');
+  return `${payload}.${crypto.createHmac('sha256', PENDING_KEY).update(payload).digest('base64url')}`;
+};
+function readPending(req) {
+  const [payload, sig] = String(parseCookies(req.headers.cookie).sso_pending || '').split('.');
+  if (!payload || !sig) return null;
+  const want = crypto.createHmac('sha256', PENDING_KEY).update(payload).digest('base64url');
+  if (want.length !== sig.length || !crypto.timingSafeEqual(Buffer.from(want), Buffer.from(sig))) return null;
+  const p = JSON.parse(Buffer.from(payload, 'base64url'));
+  return p.exp > now() && p.sub ? p : null;
+}
+const clearPending = (req, res) => addCookie(req, res, 'sso_pending', '', { maxAge: 0 });
+
+const ssoErrorPage = (res, message) => res.status(400).type('html').set('Cache-Control', 'no-store').send(`<!DOCTYPE html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>로그인 실패 — Begent Store</title><link rel="stylesheet" href="/style.css"></head>
+<body><main class="wrap"><div class="form narrow card" style="margin-top:48px"><h1>로그인하지 못했습니다</h1>
+<p class="error">${String(message).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))}</p>
+<p><a class="btn btn-primary" style="color:#fff" href="/auth/sso/start">다시 시도</a> <a class="btn" href="/">처음으로</a></p></div></main></body></html>`);
+
+// 로그인 시작: ?return=/#/my 처럼 돌아올 경로 (SPA hash 포함)
+app.get('/auth/sso/start', (req, res) => {
+  if (!SSO_ENABLED) return ssoErrorPage(res, 'Begent 계정 로그인이 설정되지 않았습니다 (SSO_CLIENT_ID).');
+  const { url, txCookie } = sso.startLogin({ redirectUri: SSO_REDIRECT, returnTo: String(req.query.return || '/') });
+  addCookie(req, res, 'sso_tx', txCookie, { path: '/auth/sso', maxAge: 600 });
+  res.set('Cache-Control', 'no-store').redirect(302, url);
+});
+
+app.get('/auth/sso/callback', wrap(async (req, res) => {
+  let claims, returnTo;
+  try {
+    ({ claims, returnTo } = await sso.finishLogin({ query: req.query, txCookie: parseCookies(req.headers.cookie).sso_tx, redirectUri: SSO_REDIRECT }));
+  } catch (e) {
+    addCookie(req, res, 'sso_tx', '', { path: '/auth/sso', maxAge: 0 });
+    return ssoErrorPage(res, e.message);
+  }
+  addCookie(req, res, 'sso_tx', '', { path: '/auth/sso', maxAge: 0 });
+  res.set('Cache-Control', 'no-store');
+  const user = db.prepare('SELECT * FROM users WHERE sso_sub = ?').get(claims.sub);
+  if (user) {
+    syncSsoProfile(user, claims);
+    startSession(req, res, user.id);
+    return res.redirect(302, returnTo);
+  }
+  // 처음 들어온 사람: 기존 Begent Store 계정 연결 또는 새로 시작
+  addCookie(req, res, 'sso_pending', signPending({
+    sub: claims.sub, name: str(claims.name, 80), username: str(claims.preferred_username, 40), email: str(claims.email, 120), returnTo,
+  }), { maxAge: 600 });
+  res.redirect(302, '/#/sso-link');
+}));
+
+// SSO 웹훅: 탈퇴·정보 수정·통합 로그아웃 (서명으로 인증, CSRF·로그인 검사 없음)
+app.post('/auth/sso/webhook', express.text({ type: '*/*', limit: '256kb' }), (req, res) => {
+  let ev;
+  try { ev = sso.verifyWebhook(typeof req.body === 'string' ? req.body : '', req.get('X-SSO-Signature')); } catch { return res.status(401).end(); }
+  const user = ev?.data?.sub ? db.prepare('SELECT * FROM users WHERE sso_sub = ?').get(ev.data.sub) : null;
+  if (user) {
+    if (ev.type === 'user.deleted') {
+      // Begent 계정 탈퇴: 로그인·API 토큰을 모두 끊고 로그인할 수 없게 한다. 올린 항목은 남아 관리자가 정리한다.
+      db.prepare('DELETE FROM sessions WHERE user_id = ?').run(user.id);
+      db.prepare('DELETE FROM api_tokens WHERE user_id = ?').run(user.id);
+      db.prepare("UPDATE users SET sso_sub = NULL, password_hash = '!sso' WHERE id = ?").run(user.id);
+    } else if (ev.type === 'user.updated') {
+      syncSsoProfile(user, ev.data);
+    } else if (ev.type === 'user.logout') {
+      db.prepare('DELETE FROM sessions WHERE user_id = ?').run(user.id);   // 웹 로그인만. API 토큰은 유지
+    }
+  }
+  res.status(200).end();
+});
+
+// 연결 대기 중인 SSO 정보 (sso-link 화면용)
+app.get('/api/auth/sso/pending', (req, res) => {
+  const p = readPending(req);
+  res.json({ pending: p ? { name: p.name, username: p.username, email: p.email } : null });
+});
+
+// { mode: 'existing', login, password } — 기존 Begent Store 계정에 연결 (예전 아이디·비밀번호 1회 확인)
+// { mode: 'new' } — 새 계정으로 시작
+app.post('/api/auth/sso/link', wrap(async (req, res) => {
+  const p = readPending(req);
+  if (!p) throw new HttpError(400, '로그인 정보가 만료되었습니다. 다시 로그인해 주세요.');
+  if (db.prepare('SELECT 1 FROM users WHERE sso_sub = ?').get(p.sub)) throw new HttpError(409, '이미 연결된 Begent 계정입니다. 다시 로그인해 주세요.');
+  let userId;
+  if (req.body.mode === 'existing') {
+    rateLimit(req);
+    const login = str(req.body.login, 120);
+    const user = db.prepare('SELECT * FROM users WHERE username = ? OR email = ?').get(login, login);
+    if (!user || !(await verifyPassword(String(req.body.password ?? ''), user.password_hash))) {
+      throw new HttpError(401, '아이디 또는 비밀번호가 올바르지 않습니다.');
+    }
+    if (user.sso_sub) throw new HttpError(409, '이 계정은 이미 다른 Begent 계정과 연결되어 있습니다.');
+    db.prepare('UPDATE users SET sso_sub = ? WHERE id = ?').run(p.sub, user.id);
+    syncSsoProfile({ ...user }, p);
+    userId = user.id;
+  } else if (req.body.mode === 'new') {
+    userId = createSsoUser(p);
+  } else {
+    throw new HttpError(400, "mode 는 'existing' 또는 'new' 여야 합니다.");
+  }
+  clearPending(req, res);
+  startSession(req, res, userId);
+  const u = db.prepare('SELECT username FROM users WHERE id = ?').get(userId);
+  res.json({ ok: true, username: u.username, returnTo: p.returnTo || '/' });
+}));
+
+// 아이디·비밀번호 로그인은 막았다. 관리자 계정의 비상용으로만 남긴다 (SSO 를 설정하지 않은 개발 환경에서는 모두 허용)
+app.post('/api/auth/login', wrap(async (req, res) => {
+  rateLimit(req);
+  const login = str(req.body.login, 120);
+  const password = String(req.body.password ?? '');
+  const user = db.prepare('SELECT * FROM users WHERE username = ? OR email = ?').get(login, login);
+  if (!user || !(await verifyPassword(password, user.password_hash))) throw new HttpError(401, '아이디 또는 비밀번호가 올바르지 않습니다.');
+  if (SSO_ENABLED && !user.is_admin) throw new HttpError(403, 'Begent 계정으로 로그인해 주세요.');
+  startSession(req, res, user.id);
+  res.json({ user: { username: user.username, email: publicEmail(user.email) } });
+}));
+
+app.post('/api/auth/register', () => {
+  throw new HttpError(410, `가입은 Begent 계정(${sso.ssoSignupUrl})에서 합니다.`);
+});
+app.post('/api/auth/password', () => {
+  throw new HttpError(410, `비밀번호는 Begent 계정 관리(${sso.ssoAccountUrl})에서 바꿉니다.`);
+});
+
+// 앱 세션을 지우고, 프런트가 redirect 로 이동해 SSO 로그아웃까지 한다
 app.post('/api/auth/logout', (req, res) => {
   if (req.sid) db.prepare('DELETE FROM sessions WHERE token = ?').run(req.sid);
   setSessionCookie(req, res, '', 0);
-  res.json({ ok: true });
+  res.json({ ok: true, redirect: SSO_ENABLED ? sso.logoutUrl(`${PUBLIC_URL}/`) : null });
 });
-
-// 비밀번호 변경: 현재 비밀번호 확인 후 변경, 이 세션을 뺀 다른 로그인 세션은 모두 끊는다 (API 토큰은 유지)
-app.post('/api/auth/password', requireAuth, wrap(async (req, res) => {
-  rateLimit(req);
-  const current = String(req.body.current ?? '');
-  const next = String(req.body.next ?? '');
-  const row = db.prepare('SELECT password_hash FROM users WHERE id = ?').get(req.user.id);
-  if (!(await verifyPassword(current, row.password_hash))) throw new HttpError(400, '현재 비밀번호가 올바르지 않습니다.');
-  if (next.length < 8 || next.length > 200) throw new HttpError(400, '새 비밀번호는 8자 이상이어야 합니다.');
-  if (next === current) throw new HttpError(400, '새 비밀번호가 현재 비밀번호와 같습니다.');
-  db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(await hashPassword(next), req.user.id);
-  const { changes } = db.prepare('DELETE FROM sessions WHERE user_id = ? AND token != ?').run(req.user.id, req.sid || '');
-  res.json({ ok: true, signedOut: Number(changes) });
-}));
 
 app.get('/api/me', (req, res) => {
   if (!req.user) return res.json({ user: null });
-  const user = { username: req.user.username, email: req.user.email, isAdmin: req.user.isAdmin };
+  const user = { username: req.user.username, email: publicEmail(req.user.email), isAdmin: req.user.isAdmin, sso: req.user.sso };
   if (req.user.isAdmin) user.pendingReviews = db.prepare("SELECT COUNT(*) AS n FROM releases WHERE status = 'pending'").get().n;
   res.json({ user });
 });
 
 app.get('/api/meta', (_req, res) => {
   const extensions = Object.fromEntries(Object.entries(PLATFORM_EXT).map(([p, m]) => [p, Object.keys(m)]));
-  res.json({ kinds: KINDS, extensions, maxUploadMb: MAX_UPLOAD_MB });
+  res.json({ kinds: KINDS, extensions, maxUploadMb: MAX_UPLOAD_MB,
+    sso: { enabled: SSO_ENABLED, accountUrl: sso.ssoAccountUrl, signupUrl: sso.ssoSignupUrl } });
 });
 
 // ----- 조회 -----
@@ -549,7 +673,7 @@ app.get('/go/:id', (req, res, next) => {
 
 app.use('/icons', express.static(DIRS.icons, { maxAge: '30d', immutable: true, fallthrough: false }));
 app.use(express.static(path.join(__dirname, '..', 'public'), { index: 'index.html' }));
-app.get(/^\/(?!api\/|dl\/|media\/|go\/|icons\/).*/, (_req, res) => res.sendFile(path.join(__dirname, '..', 'public', 'index.html')));
+app.get(/^\/(?!api\/|auth\/|dl\/|media\/|go\/|icons\/).*/, (_req, res) => res.sendFile(path.join(__dirname, '..', 'public', 'index.html')));
 
 // 에러 처리
 app.use((err, req, res, _next) => {

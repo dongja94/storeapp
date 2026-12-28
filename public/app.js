@@ -80,6 +80,11 @@ function detectPlatform() {
   if (/Windows/i.test(ua)) return 'windows';
   return null;
 }
+// Begent 계정(SSO) 로그인 주소. 로그인 후 돌아올 SPA 경로(hash)를 넘긴다
+function ssoLoginHref(next) {
+  const h = next && !/^#\/(login|register|sso-link)/.test(next) ? next : '#/my';
+  return `/auth/sso/start?return=${enc('/' + h)}`;
+}
 function hashQuery() {
   const q = location.hash.split('?')[1];
   return new URLSearchParams(q || '');
@@ -94,17 +99,23 @@ function renderNav() {
       <a href="#/my">${state.user.isAdmin ? '전체 관리' : '내 항목'}</a>
       ${state.user.isAdmin ? `<a href="#/review">승인 대기${state.user.pendingReviews ? ` <span class="count">${state.user.pendingReviews}</span>` : ''}</a>` : ''}
       <a href="#/new" class="btn btn-primary btn-sm" style="color:#fff">+ 등록</a>
-      <a href="#/account" class="who" title="계정 설정">${esc(state.user.username)}</a>
+      <a href="#/account" class="who" title="계정">${esc(state.user.username)}</a>
       <button class="link" id="logout">로그아웃</button>`;
     document.getElementById('logout').onclick = async () => {
-      await api('/api/auth/logout', { method: 'POST' });
+      const r = await api('/api/auth/logout', { method: 'POST' });
       state.user = null;
+      if (r.redirect) { location.href = r.redirect; return; }   // Begent 계정에서도 로그아웃
       renderNav();
       toast('로그아웃되었습니다.');
       location.hash = '#/';
     };
   } else {
-    nav.innerHTML = `<a href="#/">둘러보기</a><a href="#/login">로그인</a><a href="#/register" class="btn btn-primary btn-sm" style="color:#fff">가입하기</a>`;
+    nav.innerHTML = `<a href="#/">둘러보기</a><a href="#/login" class="btn btn-primary btn-sm" style="color:#fff" id="navLogin">로그인</a>`;
+    document.getElementById('navLogin').onclick = (e) => {
+      if (!state.meta?.sso.enabled) return;
+      e.preventDefault();
+      location.href = ssoLoginHref(location.hash);
+    };
   }
 }
 
@@ -119,7 +130,8 @@ const routes = [
   [/^\/review$/, pageReview, true],
   [/^\/account$/, pageAccount, true],
   [/^\/login$/, pageLogin],
-  [/^\/register$/, pageRegister],
+  [/^\/register$/, pageLogin],
+  [/^\/sso-link$/, pageSsoLink],
 ];
 
 async function router() {
@@ -183,7 +195,7 @@ async function pageHome() {
     if (!apps.length) {
       const filtered = homeFilter.q || homeFilter.type || homeFilter.category;
       list.innerHTML = `<div class="empty">${filtered ? '조건에 맞는 항목이 없습니다.' : '아직 등록된 항목이 없습니다.'}<br><br>
-        <a href="${state.user ? '#/new' : '#/register'}" class="btn btn-primary" style="color:#fff">첫 번째로 올려 보기</a></div>`;
+        <a href="${state.user ? '#/new' : '#/login'}" class="btn btn-primary" style="color:#fff">첫 번째로 올려 보기</a></div>`;
       return;
     }
     list.innerHTML = `<div class="grid">${apps.map((a) => `
@@ -759,36 +771,21 @@ async function pageReview() {
 }
 
 // ---------- account ----------
+// 이름·이메일·비밀번호·탈퇴는 Begent 계정(SSO)에서 관리한다
 function pageAccount() {
-  document.title = '계정 설정 — Begent Store';
+  document.title = '계정 — Begent Store';
+  const u = state.user;
   $view.innerHTML = `
-    <form class="form narrow card" id="f">
-      <h1>비밀번호 변경</h1>
-      <p class="muted">${esc(state.user.username)}${state.user.email ? ` · ${esc(state.user.email)}` : ''}${state.user.isAdmin ? ' · 관리자' : ''}</p>
-      <input type="text" name="username" autocomplete="username" value="${esc(state.user.username)}" hidden>
-      <label class="field"><span>현재 비밀번호</span><input type="password" name="current" autocomplete="current-password" required></label>
-      <label class="field"><span>새 비밀번호 <small>(8자 이상)</small></span><input type="password" name="next" autocomplete="new-password" minlength="8" required></label>
-      <label class="field"><span>새 비밀번호 확인</span><input type="password" name="next2" autocomplete="new-password" minlength="8" required></label>
-      <p class="muted" style="font-size:13px">바꾸면 지금 이 브라우저를 뺀 다른 기기의 로그인은 모두 해제됩니다. CLI 용 API 토큰은 그대로 유지됩니다.</p>
-      <div class="error" id="err"></div>
-      <button class="btn-primary" type="submit" style="width:100%;justify-content:center">비밀번호 변경</button>
-    </form>`;
-  const f = document.getElementById('f');
-  f.current.focus();
-  f.onsubmit = async (e) => {
-    e.preventDefault();
-    const err = document.getElementById('err');
-    err.textContent = '';
-    if (f.next.value !== f.next2.value) { err.textContent = '새 비밀번호가 일치하지 않습니다.'; return; }
-    const btn = f.querySelector('[type=submit]');
-    btn.disabled = true;
-    try {
-      const r = await api('/api/auth/password', { method: 'POST', body: { current: f.current.value, next: f.next.value } });
-      toast(r.signedOut ? `비밀번호를 바꿨습니다. 다른 기기 ${r.signedOut}곳의 로그인을 해제했습니다.` : '비밀번호를 바꿨습니다.');
-      f.reset();
-      location.hash = '#/my';
-    } catch (ex) { err.textContent = ex.message; btn.disabled = false; }
-  };
+    <div class="form narrow card">
+      <h1>계정</h1>
+      <p class="muted">${esc(u.username)}${u.email ? ` · ${esc(u.email)}` : ''}${u.isAdmin ? ' · 관리자' : ''}</p>
+      ${u.sso
+        ? `<p>이 계정은 <strong>Begent 계정</strong>으로 로그인합니다. 이름·이메일·비밀번호 변경과 탈퇴는 Begent 계정 관리에서 할 수 있습니다.</p>
+           <a class="btn btn-primary" style="color:#fff;width:100%;justify-content:center" href="${esc(state.meta.sso.accountUrl)}" target="_blank" rel="noopener">Begent 계정 관리</a>`
+        : `<p>이 계정은 아직 Begent 계정과 연결되지 않았습니다. Begent 계정으로 로그인한 뒤 “기존 계정 연결”을 고르면 연결됩니다.</p>
+           ${state.meta.sso.enabled ? `<a class="btn btn-primary" style="color:#fff;width:100%;justify-content:center" href="${ssoLoginHref('#/account')}">Begent 계정으로 로그인해서 연결</a>` : ''}`}
+      <p class="muted" style="font-size:13px;margin-bottom:0">“올린 사람”으로 표시되는 이름은 <strong>${esc(u.username)}</strong> 입니다. CLI 용 API 토큰은 로그인 방식과 관계없이 그대로 쓸 수 있습니다.</p>
+    </div>`;
 }
 
 // ---------- auth ----------
@@ -802,18 +799,27 @@ function afterLogin(user) {
 
 function pageLogin() {
   document.title = '로그인 — Begent Store';
+  if (state.user) { location.hash = '#/my'; return; }
+  const sso = state.meta.sso;
+  const href = ssoLoginHref(sessionStorage.getItem('next'));
   $view.innerHTML = `
-    <form class="form narrow card" id="f">
+    <div class="form narrow card">
       <h1>로그인</h1>
-      <p class="muted">앱이나 콘텐츠를 올리려면 로그인하세요.</p>
-      <label class="field"><span>아이디 또는 이메일</span><input type="text" name="login" autocomplete="username" required></label>
-      <label class="field"><span>비밀번호</span><input type="password" name="password" autocomplete="current-password" required></label>
-      <div class="error" id="err"></div>
-      <button class="btn-primary" type="submit" style="width:100%;justify-content:center">로그인</button>
-      <p class="muted" style="text-align:center;margin-bottom:0">계정이 없나요? <a href="#/register">가입하기</a></p>
-    </form>`;
+      <p class="muted">앱이나 콘텐츠를 올리려면 Begent 계정으로 로그인하세요. 계정이 없으면 로그인 화면에서 바로 가입할 수 있습니다.</p>
+      ${sso.enabled ? `<a class="btn btn-primary" style="color:#fff;width:100%;justify-content:center" href="${href}">Begent 계정으로 로그인</a>
+      <p class="muted" style="text-align:center;font-size:13px">처음이신가요? <a href="${esc(sso.signupUrl)}">Begent 계정 만들기</a></p>
+      <p class="muted" style="font-size:13px">예전에 Begent Store 아이디로 가입했다면, Begent 계정으로 처음 로그인할 때 “기존 계정 연결”을 골라 올린 항목을 그대로 이어서 쓸 수 있습니다.</p>` : ''}
+      <details ${sso.enabled ? '' : 'open'} style="margin-top:12px">
+        <summary class="muted" style="cursor:pointer;font-size:13px">${sso.enabled ? '관리자 비상 로그인' : '아이디로 로그인 (SSO 미설정 개발 환경)'}</summary>
+        <form id="f" style="margin-top:12px">
+          <label class="field"><span>아이디 또는 이메일</span><input type="text" name="login" autocomplete="username" required></label>
+          <label class="field"><span>비밀번호</span><input type="password" name="password" autocomplete="current-password" required></label>
+          <div class="error" id="err"></div>
+          <button class="btn" type="submit" style="width:100%;justify-content:center">로그인</button>
+        </form>
+      </details>
+    </div>`;
   const f = document.getElementById('f');
-  f.login.focus();
   f.onsubmit = async (e) => {
     e.preventDefault();
     try {
@@ -825,30 +831,53 @@ function pageLogin() {
   };
 }
 
-function pageRegister() {
-  document.title = '가입하기 — Begent Store';
+// Begent 계정으로 처음 들어온 사람: 예전 Begent Store 계정에 연결하거나 새로 시작
+async function pageSsoLink() {
+  document.title = 'Begent 계정 연결 — Begent Store';
+  const { pending } = await api('/api/auth/sso/pending');
+  if (!pending) {
+    $view.innerHTML = `<div class="empty">로그인 정보가 만료되었습니다.<br><br><a class="btn btn-primary" style="color:#fff" href="${ssoLoginHref()}">다시 로그인</a></div>`;
+    return;
+  }
+  const who = pending.name ? `${esc(pending.name)}${pending.username ? ` (${esc(pending.username)})` : ''}` : esc(pending.username || 'Begent 사용자');
   $view.innerHTML = `
-    <form class="form narrow card" id="f">
-      <h1>가입하기</h1>
-      <p class="muted">가입하면 누구나 앱, 웹앱, 전자책, 음악, 동영상을 올릴 수 있습니다.</p>
-      <label class="field"><span>아이디 <small>(영문/숫자/._- 3~32자, 올린 사람 이름으로 표시)</small></span><input type="text" name="username" autocomplete="username" pattern="[A-Za-z0-9_.\\-]{3,32}" required></label>
-      <label class="field"><span>이메일</span><input type="email" name="email" autocomplete="email" required></label>
-      <label class="field"><span>비밀번호 <small>(8자 이상)</small></span><input type="password" name="password" autocomplete="new-password" minlength="8" required></label>
-      <label class="field"><span>비밀번호 확인</span><input type="password" name="password2" autocomplete="new-password" minlength="8" required></label>
-      <div class="error" id="err"></div>
-      <button class="btn-primary" type="submit" style="width:100%;justify-content:center">가입하기</button>
-      <p class="muted" style="text-align:center;margin-bottom:0">이미 계정이 있나요? <a href="#/login">로그인</a></p>
-    </form>`;
+    <div class="form narrow card">
+      <h1>${who} 님, 환영합니다</h1>
+      <p class="muted">Begent 계정으로 Begent Store 에 처음 로그인했습니다. 어떻게 시작할지 골라 주세요.</p>
+      <h2 style="margin-top:20px">예전에 Begent Store 를 쓰셨나요?</h2>
+      <p class="muted" style="font-size:13px">예전 아이디와 비밀번호를 한 번만 확인하면 그 계정(올린 항목, API 토큰)에 Begent 계정이 연결됩니다. 다음부터는 Begent 계정으로만 로그인합니다.</p>
+      <form id="f">
+        <label class="field"><span>예전 아이디 또는 이메일</span><input type="text" name="login" autocomplete="username" required></label>
+        <label class="field"><span>예전 비밀번호</span><input type="password" name="password" autocomplete="current-password" required></label>
+        <div class="error" id="err"></div>
+        <button class="btn btn-primary" type="submit" style="width:100%;justify-content:center">기존 계정 연결</button>
+      </form>
+      <h2 style="margin-top:24px">처음이라면</h2>
+      <p class="muted" style="font-size:13px">새 Begent Store 계정을 만듭니다. 올린 사람 이름은 <strong>${esc(pending.username || '자동 지정')}</strong>${pending.username ? ' (이미 쓰는 사람이 있으면 숫자가 붙습니다)' : ''}.</p>
+      <div class="error" id="err2"></div>
+      <button class="btn" id="startNew" style="width:100%;justify-content:center">새로 시작하기</button>
+    </div>`;
+  const done = async (r) => {
+    sessionStorage.removeItem('next');
+    const { user } = await api('/api/me');
+    state.user = user;
+    renderNav();
+    toast(`${r.username}님, 환영합니다.`);
+    const back = String(r.returnTo || '/');
+    location.hash = back.startsWith('/#/') ? back.slice(1) : '#/my';
+  };
   const f = document.getElementById('f');
-  f.username.focus();
   f.onsubmit = async (e) => {
     e.preventDefault();
-    const err = document.getElementById('err');
-    const body = Object.fromEntries(new FormData(f));
-    if (body.password !== body.password2) { err.textContent = '비밀번호가 일치하지 않습니다.'; return; }
-    delete body.password2;
-    try { const { user } = await api('/api/auth/register', { method: 'POST', body }); toast('가입이 완료되었습니다.'); afterLogin(user); }
-    catch (ex) { err.textContent = ex.message; }
+    const btn = f.querySelector('[type=submit]');
+    btn.disabled = true;
+    try { await done(await api('/api/auth/sso/link', { method: 'POST', body: { mode: 'existing', ...Object.fromEntries(new FormData(f)) } })); }
+    catch (err) { document.getElementById('err').textContent = err.message; btn.disabled = false; }
+  };
+  document.getElementById('startNew').onclick = async (e) => {
+    e.target.disabled = true;
+    try { await done(await api('/api/auth/sso/link', { method: 'POST', body: { mode: 'new' } })); }
+    catch (err) { document.getElementById('err2').textContent = err.message; e.target.disabled = false; }
   };
 }
 
