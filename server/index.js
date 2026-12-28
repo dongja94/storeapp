@@ -443,6 +443,95 @@ app.get('/api/apps/:slug', (req, res, next) => {
   res.json({ app: manager ? appRowWithReview(a) : appRow(a), releases: releases.map((r) => releaseRow(r, manager)), isOwner: manager });
 });
 
+// ----- 공개 업데이트 확인 API (v1) — 규격: docs/UPDATE_API.md -----
+// 앱(Android·PC)이 스토어에 올라간 최신 버전을 확인하고, 새 버전이면 브라우저로 page_url 을 연다.
+// 인증 없음, 모든 출처 허용(CORS), 승인된 파일만. 응답 형식을 바꿀 때는 하위 호환을 지키고 규격서도 고칠 것.
+const VERSION_PLATFORMS = ['windows', 'android', 'web'];
+
+// 버전 비교: 앞의 'v' 를 떼고 점으로 나눈 숫자를 차례로 비교 (1.10 > 1.9, 1.0 == 1.0.0).
+// 숫자가 같으면 접미사 없는 쪽이 최신(1.0.0 > 1.0.0-beta), 둘 다 있으면 문자열(숫자 인식) 비교.
+// 숫자로 시작하지 않으면 비교할 수 없어 null.
+function parseVersion(v) {
+  const m = /^\s*v?(\d+(?:\.\d+)*)(.*)$/i.exec(String(v ?? ''));
+  return m ? { nums: m[1].split('.').map(Number), rest: m[2].trim() } : null;
+}
+function compareVersions(a, b) {
+  const pa = parseVersion(a), pb = parseVersion(b);
+  if (!pa || !pb) return null;
+  for (let i = 0; i < Math.max(pa.nums.length, pb.nums.length); i++) {
+    const d = (pa.nums[i] || 0) - (pb.nums[i] || 0);
+    if (d) return Math.sign(d);
+  }
+  if (pa.rest === pb.rest) return 0;
+  if (!pa.rest) return 1;
+  if (!pb.rest) return -1;
+  return Math.sign(pa.rest.localeCompare(pb.rest, 'en', { numeric: true }));
+}
+
+const pageUrlOf = (slug) => `${PUBLIC_URL}/app/${encodeURIComponent(slug)}`;
+function versionInfo(app, r) {
+  const base = {
+    platform: r.platform, version: r.version, notes: r.notes,
+    released_at: new Date(r.created_at).toISOString(),
+    page_url: pageUrlOf(app.slug),
+  };
+  if (r.platform === 'web') return { ...base, url: r.external_url, download_url: null, open_url: `${PUBLIC_URL}/go/${r.id}` };
+  return { ...base, file_name: r.file_name, size: r.size, sha256: r.sha256, download_url: `${PUBLIC_URL}/dl/${r.id}` };
+}
+// 플랫폼별 최신 = 가장 최근에 올린 승인된 파일 (스토어 페이지의 다운로드 버튼과 같은 파일)
+const latestRelease = (appId, platform) => db.prepare(
+  "SELECT * FROM releases WHERE app_id = ? AND platform = ? AND status = 'approved' ORDER BY created_at DESC, id DESC LIMIT 1",
+).get(appId, platform);
+
+const apiErr = (res, status, code, message) => res.status(status).json({ error: message, code });
+
+app.use('/api/v1', (req, res, next) => {
+  res.set('Access-Control-Allow-Origin', '*');
+  res.set('Access-Control-Allow-Methods', 'GET, OPTIONS');
+  if (req.method === 'OPTIONS') return res.status(204).end();
+  next();
+});
+
+// GET /api/v1/apps/:slug/version?platform=android&current=1.2.0
+app.get('/api/v1/apps/:slug/version', (req, res) => {
+  res.set('Cache-Control', 'public, max-age=60');
+  const a = db.prepare("SELECT * FROM apps WHERE slug = ? AND kind = 'app'").get(req.params.slug);
+  if (!a) return apiErr(res, 404, 'app_not_found', '앱을 찾을 수 없습니다.');
+  const platforms = {};
+  for (const p of VERSION_PLATFORMS) {
+    const r = latestRelease(a.id, p);
+    if (r) platforms[p] = versionInfo(a, r);
+  }
+  const out = { slug: a.slug, name: a.name, page_url: pageUrlOf(a.slug), platforms };
+  const platform = req.query.platform;
+  if (platform === undefined) return res.json(out);
+  if (!VERSION_PLATFORMS.includes(platform)) return apiErr(res, 400, 'bad_platform', "platform 은 'windows', 'android', 'web' 중 하나여야 합니다.");
+  if (!platforms[platform]) return apiErr(res, 404, 'no_release', `이 앱에는 ${PLATFORM_LABEL[platform]} 버전이 없습니다.`);
+  out.platform = platform;
+  out.latest = platforms[platform];
+  if (req.query.current !== undefined) {
+    const current = str(req.query.current, 40);
+    const cmp = compareVersions(out.latest.version, current);
+    out.current = current;
+    out.update_available = cmp === null ? out.latest.version !== current : cmp > 0;
+  }
+  res.json(out);
+});
+
+// 브라우저용 고정 주소: 앱 페이지, 플랫폼별 최신 파일 바로 받기
+app.get('/app/:slug', (req, res) => res.redirect(302, `/#/app/${encodeURIComponent(req.params.slug)}`));
+app.get('/app/:slug/download/:platform', (req, res, next) => {
+  const a = db.prepare("SELECT * FROM apps WHERE slug = ? AND kind = 'app'").get(req.params.slug);
+  const r = a && VERSION_PLATFORMS.includes(req.params.platform) ? latestRelease(a.id, req.params.platform) : null;
+  if (!r) return next(new HttpError(404, '받을 파일을 찾을 수 없습니다.'));
+  res.redirect(302, r.platform === 'web' ? `/go/${r.id}` : `/dl/${r.id}`);
+});
+
+// 업데이트 확인 API 규격서
+app.get(['/docs/update-api', '/docs/UPDATE_API.md'], (_req, res) => {
+  res.type('text/markdown; charset=utf-8').sendFile(path.join(__dirname, '..', 'docs', 'UPDATE_API.md'));
+});
+
 // 내 항목 목록 (관리자는 ?all=1 로 전체)
 app.get('/api/my/apps', requireAuth, (req, res) => {
   const all = req.user.isAdmin && req.query.all === '1';

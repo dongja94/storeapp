@@ -246,6 +246,7 @@ async function pageDetail(slug) {
     </div>
     ${waiting}
     ${app.kind !== 'app' ? main : ''}
+    ${isOwner && app.kind === 'app' ? updateApiBox(app) : ''}
     ${app.description ? `<h2>소개</h2><div class="card desc">${esc(app.description)}</div>` : ''}
     ${app.website ? `<p>웹사이트: <a href="${esc(app.website)}" target="_blank" rel="noopener noreferrer nofollow">${esc(app.website)}</a></p>` : ''}
     <h2>${K.items}</h2>
@@ -258,6 +259,22 @@ async function pageDetail(slug) {
   });
   if (app.kind === 'music') wireMusic(releases);
   if (app.kind === 'video') wireVideo(releases);
+}
+
+// 앱 주인에게: 앱에서 새 버전을 확인할 때 쓰는 ID 와 API 주소 (규격: /docs/update-api)
+function updateApiBox(app) {
+  const base = location.origin;
+  const api = `${base}/api/v1/apps/${enc(app.slug)}/version`;
+  return `<details class="card api-box">
+    <summary><strong>업데이트 확인 API</strong> <span class="muted">— 앱에서 새 버전 알림을 띄울 때</span></summary>
+    <div class="api-rows">
+      <div><span class="muted">앱 ID (slug)</span><code>${esc(app.slug)}</code></div>
+      <div><span class="muted">버전 확인</span><code>GET ${esc(api)}?platform=android&amp;current=1.0.0</code></div>
+      <div><span class="muted">다운로드 페이지</span><code>${esc(`${base}/app/${enc(app.slug)}`)}</code></div>
+      <div><span class="muted">최신 파일 바로 받기</span><code>${esc(`${base}/app/${enc(app.slug)}/download/{windows|android}`)}</code></div>
+    </div>
+    <p class="muted" style="font-size:13px;margin:8px 0 0">앱의 버전 문자열을 스토어에 올리는 버전(예: 1.2.0)과 같게 맞추세요. <a href="/docs/update-api" target="_blank" rel="noopener">API 규격서</a></p>
+  </details>`;
 }
 
 const delBtn = (r, isOwner) => (isOwner ? `<button class="btn btn-sm btn-danger" data-del="${r.id}">삭제</button>` : '');

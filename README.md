@@ -27,6 +27,15 @@
 - API: `GET /api/admin/reviews?status=pending|rejected|approved`, `POST /api/admin/reviews {ids, action: approve|reject, note}`
 - 마이그레이션 전부터 있던 파일은 `approved` 로 유지된다.
 
+## 업데이트 확인 API (앱용, 공개)
+
+Android·PC 앱이 스토어의 최신 버전을 확인하고, 새 버전이면 브라우저로 스토어 페이지를 연다. **규격서: [docs/UPDATE_API.md](docs/UPDATE_API.md)** (배포본 <https://store.begentgroup.com/docs/update-api>). 응답 형식을 바꿀 때는 하위 호환을 지키고 규격서도 고친다.
+
+- `GET /api/v1/apps/:slug/version?platform=android|windows|web&current=1.2.0` → `platforms`, `latest`, `update_available` (인증 없음, CORS `*`, 60초 캐시, 승인된 파일만)
+- 최신 = 그 플랫폼에 가장 최근 올린 공개 파일 (스토어 페이지 다운로드 버튼과 같음). 버전 비교 규칙은 규격서 §3 (`server/index.js` `compareVersions`)
+- 고정 주소: `/app/:slug` → `/#/app/:slug`, `/app/:slug/download/:platform` → 최신 파일
+- 앱 주인은 상세 페이지의 "업데이트 확인 API" 상자에서 slug 와 주소를 본다
+
 ## 로그인: Begent 계정 (SSO)
 
 로그인·가입·비밀번호·탈퇴는 [Begent SSO](https://sso.begentgroup.com) (OIDC, Authorization Code + PKCE) 에서 한다. 연동 계약은 `../ssologin/docs/SSO_INTEGRATION_GUIDE.md`.
@@ -61,7 +70,7 @@ SSO 까지 로컬에서 쓰려면 SSO client 에 `http://localhost:3000/auth/sso
 재배포:
 
 ```sh
-tar czf - --exclude=node_modules --exclude=data --exclude=.env package.json package-lock.json Dockerfile docker-compose.yml .dockerignore server public deploy \
+tar czf - --exclude=node_modules --exclude=data --exclude=.env package.json package-lock.json Dockerfile docker-compose.yml .dockerignore server public docs deploy \
   | ssh guest 'tar xzf - -C /opt/storeweb && cd /opt/storeweb && sudo docker compose up -d --build'
 ```
 
