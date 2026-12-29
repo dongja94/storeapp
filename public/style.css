@@ -213,3 +213,10 @@ textarea { min-height: 120px; resize: vertical; }
 .api-rows > div { display: flex; gap: 10px; flex-wrap: wrap; align-items: baseline; }
 .api-rows .muted { min-width: 120px; }
 .api-rows code { word-break: break-all; background: rgba(127,127,127,.12); padding: 2px 6px; border-radius: 4px; }
+
+/* 소스 코드(GitHub) 링크 */
+.gh-link { display: inline-flex; align-items: center; gap: 5px; }
+.gh-mark { flex: none; vertical-align: -3px; }
+.source-box { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: flex-end; max-width: 300px; }
+.source-box .muted { flex-basis: 100%; text-align: right; }
+@media (max-width: 600px) { .source-box { justify-content: flex-start; max-width: none; } .source-box .muted { text-align: left; } }

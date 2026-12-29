@@ -9,6 +9,8 @@ const KIND_TEXT = {
   music: { label: '음악',   name: '앨범 / 곡 제목', creator: '아티스트',        icon: '앨범 아트',   add: '트랙 추가',      items: '트랙 목록' },
   video: { label: '동영상', name: '영상 제목',      creator: '제작자 / 채널',   icon: '썸네일',      add: '영상 추가',      items: '영상 목록' },
 };
+// 이 스토어의 소스 저장소 (직접 운영하려면 받아서 쓰도록 안내)
+const SOURCE_URL = 'https://github.com/dongja94/storeapp';
 const TYPE_TABS = [['', '전체'], ['windows', 'PC'], ['android', 'Android'], ['web', '웹앱'], ['ebook', '전자책'], ['music', '음악'], ['video', '동영상']];
 // 콘텐츠(전자책·음악·동영상) 저작권 안내와 승인 정책
 const RIGHTS_CONFIRM = '올리는 모든 파일은 제가 직접 만들었거나 저작권자로부터 배포 허락을 받은 것이며, 다른 사람의 저작권·초상권 등 어떤 권리도 침해하지 않음을 확인합니다.';
@@ -159,6 +161,11 @@ async function pageHome() {
       <div>
         <h1>Begent Store</h1>
         <div class="muted">PC · Android · 웹앱, 전자책, 음악, 동영상을 받아 보고, 직접 만든 것도 가입 후 바로 올려 보세요.</div>
+      </div>
+      <div class="source-box">
+        <a class="btn btn-sm gh-link" href="${SOURCE_URL}" target="_blank" rel="noopener"><svg class="gh-mark" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg> 소스 코드</a>
+        <a class="btn btn-sm" href="${SOURCE_URL}/archive/refs/heads/main.zip">⬇ ZIP 다운로드</a>
+        <div class="muted" style="font-size:12px">이 스토어는 오픈 소스입니다. 받아서 직접 운영해 보세요.</div>
       </div>
     </div>
     <div class="seg seg-scroll" id="seg">${TYPE_TABS.map(([t, l]) => `<button data-t="${t}">${l}</button>`).join('')}</div>
