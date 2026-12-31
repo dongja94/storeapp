@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "license": "MIT",
-  "description": "앱(PC·Android·웹앱)·전자책·음악·동영상 배포 스토어",
+  "description": "AI로 만든 앱(PC·Android·웹앱)·전자책·음악·동영상을 배포하는 스토어",
   "type": "module",
   "main": "server/index.js",
   "scripts": {

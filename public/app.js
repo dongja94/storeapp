@@ -155,18 +155,25 @@ async function router() {
 const homeFilter = { type: '', q: '', category: '', sort: 'recent' };
 
 async function pageHome() {
-  document.title = 'Begent Store — 앱 · 웹앱 · 전자책 · 음악 · 동영상';
+  document.title = 'Begent Store — AI로 만든 앱과 콘텐츠';
   $view.innerHTML = `
     <div class="hero">
       <div>
         <h1>Begent Store</h1>
-        <div class="muted">PC · Android · 웹앱, 전자책, 음악, 동영상을 받아 보고, 직접 만든 것도 가입 후 바로 올려 보세요.</div>
+        <div class="tagline">AI로 만든 앱과 콘텐츠를 나누는 스토어</div>
+        <div class="muted">AI와 함께 만든 앱(PC · Android · 웹앱), 전자책, 음악, 동영상을 올리고 받아 보는 곳입니다.<br>
+          아이디어를 AI로 직접 만들어 냈다면 여기에 올려 다른 사람들과 나누고, 다른 사람이 만든 것도 써 보세요.</div>
       </div>
       <div class="source-box">
         <a class="btn btn-sm gh-link" href="${SOURCE_URL}" target="_blank" rel="noopener"><svg class="gh-mark" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg> 소스 코드</a>
         <a class="btn btn-sm" href="${SOURCE_URL}/archive/refs/heads/main.zip">⬇ ZIP 다운로드</a>
         <div class="muted" style="font-size:12px">이 스토어는 오픈 소스입니다. 받아서 직접 운영해 보세요.</div>
       </div>
+    </div>
+    <div class="about-strip">
+      <div><strong>🤖 AI로 만든 결과물</strong><span>AI 코딩 도구로 만든 앱, AI와 함께 쓴 책, AI로 만든 음악·영상을 모읍니다.</span></div>
+      <div><strong>⬇ 무료로 받기</strong><span>설치 파일·APK 를 받거나, 웹앱·음악·영상·PDF 는 브라우저에서 바로 실행·재생합니다.</span></div>
+      <div><strong>⬆ 누구나 올리기</strong><span>Begent 계정으로 로그인하면 바로 올릴 수 있습니다. 전자책·음악·동영상은 저작권 확인 후 공개됩니다.</span></div>
     </div>
     <div class="seg seg-scroll" id="seg">${TYPE_TABS.map(([t, l]) => `<button data-t="${t}">${l}</button>`).join('')}</div>
     <div class="toolbar">
@@ -422,7 +429,7 @@ async function pageEdit(slug) {
   document.title = `${editing ? '정보 수정' : '새로 등록'} — Begent Store`;
   $view.innerHTML = `
     <h1>${editing ? '정보 수정' : '새로 등록'}</h1>
-    <p class="muted">${editing ? '' : '먼저 정보를 등록한 뒤, 다음 단계에서 파일(또는 웹앱 URL)을 올립니다.'}</p>
+    <p class="muted">${editing ? '' : 'AI로 만든 앱이나 콘텐츠를 올려 주세요. 먼저 정보를 등록한 뒤, 다음 단계에서 파일(또는 웹앱 URL)을 올립니다.'}</p>
     <form class="form card" id="f">
       ${editing ? '' : `<div class="field"><span>종류</span>
         <div class="seg" id="kindSeg">${Object.entries(KIND_TEXT).map(([k, t]) => `<button type="button" data-k="${k}">${t.label}</button>`).join('')}</div>
@@ -830,7 +837,7 @@ function pageLogin() {
   $view.innerHTML = `
     <div class="form narrow card">
       <h1>로그인</h1>
-      <p class="muted">앱이나 콘텐츠를 올리려면 Begent 계정으로 로그인하세요. 계정이 없으면 로그인 화면에서 바로 가입할 수 있습니다.</p>
+      <p class="muted">AI로 만든 앱이나 콘텐츠를 올리려면 Begent 계정으로 로그인하세요. 계정이 없으면 로그인 화면에서 바로 가입할 수 있습니다.</p>
       ${sso.enabled ? `<a class="btn btn-primary" style="color:#fff;width:100%;justify-content:center" href="${href}">Begent 계정으로 로그인</a>
       <p class="muted" style="text-align:center;font-size:13px">처음이신가요? <a href="${esc(sso.signupUrl)}">Begent 계정 만들기</a></p>
       <p class="muted" style="font-size:13px">예전에 Begent Store 아이디로 가입했다면, Begent 계정으로 처음 로그인할 때 “기존 계정 연결”을 골라 올린 항목을 그대로 이어서 쓸 수 있습니다.</p>` : ''}

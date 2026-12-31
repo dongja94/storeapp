@@ -1,6 +1,8 @@
 # Begent Store (storeweb)
 
-앱(PC·Android·웹앱), 전자책, 음악, 동영상을 내려받거나 바로 재생하는 스토어. 누구나 Begent 계정으로 로그인한 뒤 항목을 등록하고 파일을 올릴 수 있다.
+**AI로 만든 앱과 콘텐츠를 배포하는 스토어.**
+
+AI 코딩 도구로 만든 앱(PC·Android·웹앱), AI와 함께 쓴 전자책, AI로 만든 음악·동영상처럼 **AI로 만든 결과물을 올리고 나누는 것**이 이 스토어의 목적이다. 누구나 Begent 계정으로 로그인해 올릴 수 있고, 방문자는 무료로 받거나 브라우저에서 바로 실행·재생한다. 전자책·음악·동영상은 저작권 확인과 관리자 승인을 거쳐 공개된다.
 
 - 운영: <https://store.begentgroup.com> · 소스: <https://github.com/dongja94/storeapp> · 라이선스: [MIT](LICENSE)
 - 직접 운영하려면 받아서 아래 "로컬 실행"부터 시작한다. 로그인은 Begent SSO(OIDC) 기준이다. `SSO_CLIENT_ID` 를 비워 두면 아이디·비밀번호 로그인으로 동작하는데, 이때 계정은 `server/admin.js create-admin` 으로만 만든다 (웹 가입은 SSO 에서만).

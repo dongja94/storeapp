@@ -217,6 +217,13 @@ textarea { min-height: 120px; resize: vertical; }
 /* 소스 코드(GitHub) 링크 */
 .gh-link { display: inline-flex; align-items: center; gap: 5px; }
 .gh-mark { flex: none; vertical-align: -3px; }
-.source-box { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: flex-end; max-width: 300px; }
+.source-box { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: flex-end; max-width: 360px; }
 .source-box .muted { flex-basis: 100%; text-align: right; }
 @media (max-width: 600px) { .source-box { justify-content: flex-start; max-width: none; } .source-box .muted { text-align: left; } }
+
+/* 첫 화면: 스토어 목적 소개 */
+.hero .tagline { font-size: 18px; font-weight: 700; color: var(--accent, #2f5bea); margin: 2px 0 6px; }
+.about-strip { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin: -6px 0 22px; }
+.about-strip > div { display: flex; flex-direction: column; gap: 4px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 12px; }
+.about-strip span { font-size: 13px; color: var(--muted, #6b7280); line-height: 1.5; }
+@media (max-width: 760px) { .about-strip { grid-template-columns: 1fr; } }
