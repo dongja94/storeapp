@@ -202,6 +202,21 @@ app.use((req, res, next) => {
     db.prepare('UPDATE api_tokens SET last_used_at = ? WHERE token_hash = ?').run(now(), hash);
     req.user = toUser(row);
     req.viaToken = true;
+    // 대리: 허가된 서비스 계정(can_delegate)이 X-On-Behalf-Of-Sub 로 Begent 사용자를 대신한다.
+    // 그 사용자가 스토어에 없으면 SSO 사용자로 만든다. 대리 요청은 관리자 권한 없이 그 사용자 권한만 가진다.
+    const sub = req.get('X-On-Behalf-Of-Sub');
+    if (sub !== undefined) {
+      if (!row.can_delegate) return next(new HttpError(403, '대리 권한이 없는 계정입니다.'));
+      if (!/^[A-Za-z0-9_.:-]{1,100}$/.test(sub)) return next(new HttpError(400, 'X-On-Behalf-Of-Sub 형식이 올바르지 않습니다.'));
+      let target = db.prepare('SELECT * FROM users WHERE sso_sub = ?').get(sub);
+      if (!target) {
+        const id = createSsoUser({ sub, username: str(req.get('X-On-Behalf-Of-Username'), 40) });
+        target = db.prepare('SELECT * FROM users WHERE id = ?').get(id);
+        console.log(`대리 가입: ${target.username} (by ${row.username})`);
+      }
+      req.user = { ...toUser(target), isAdmin: false };
+      req.delegatedBy = row.username;
+    }
     return next();
   }
   const token = parseCookies(req.headers.cookie).sid;

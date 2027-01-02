@@ -97,7 +97,14 @@ ssh guest 'sudo docker exec storeweb node --no-warnings server/admin.js tokens <
 ssh guest 'sudo docker exec storeweb node --no-warnings server/admin.js revoke-tokens <username>'
 ssh guest 'sudo docker exec storeweb node --no-warnings server/admin.js users'                 # 사용자·SSO 연결 여부
 ssh guest 'sudo docker exec storeweb node --no-warnings server/admin.js unlink-sso <username>' # 잘못된 SSO 연결 끊기
+ssh guest 'sudo docker exec storeweb node --no-warnings server/admin.js delegate <username> on|off' # 서비스 계정 대리 권한
 ```
+
+### 서비스 계정 대리 (다른 Begent 서비스가 사용자 이름으로 올리기)
+
+- `delegate <username> on` 을 받은 일반(비관리자) 서비스 계정은 토큰 요청에 `X-On-Behalf-Of-Sub: <Begent SSO sub>` (선택: `X-On-Behalf-Of-Username`) 를 붙여 그 사용자로 동작한다. 예: AI노벨이 사용자의 소설을 그 사용자의 스토어 항목으로 올린다.
+- 스토어에 그 sub 의 사용자가 없으면 SSO 사용자로 자동 가입시킨다 (이메일은 그 사람이 스토어에 처음 로그인할 때 채워짐). 그래서 그 사람은 나중에 예전 로컬 계정을 연결할 수 없다 — 필요하면 `unlink-sso` 후 다시 로그인.
+- 대리 요청은 대상이 관리자라도 관리자 권한 없이 그 사용자 권한만 가진다. 콘텐츠는 승인 대기로 들어간다. 관리자 계정에는 대리 권한을 줄 수 없다.
 
 ## 배포 CLI
 

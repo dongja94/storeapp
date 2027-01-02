@@ -6,6 +6,8 @@
 //   docker exec storeweb node --no-warnings server/admin.js revoke-tokens <username>
 //   docker exec storeweb node --no-warnings server/admin.js users
 //   docker exec storeweb node --no-warnings server/admin.js unlink-sso <username>
+//   docker exec storeweb node --no-warnings server/admin.js delegate <username> on|off
+//     서비스 계정이 X-On-Behalf-Of-Sub 헤더로 Begent 사용자를 대신해 올리게 한다 (없는 사용자는 자동 가입, 관리자 권한은 없음)
 // 로그인은 Begent 계정(SSO). create-admin / reset-password 의 비밀번호는 관리자 비상 로그인용이다.
 import crypto from 'node:crypto';
 import path from 'node:path';
@@ -71,7 +73,7 @@ switch (cmd) {
     break;
   }
   case 'users': {
-    console.table(db.prepare("SELECT id, username, email, is_admin, sso_sub IS NOT NULL AS sso, (SELECT COUNT(*) FROM apps WHERE owner_id = users.id) AS apps FROM users ORDER BY id").all());
+    console.table(db.prepare("SELECT id, username, email, is_admin, can_delegate, sso_sub IS NOT NULL AS sso, (SELECT COUNT(*) FROM apps WHERE owner_id = users.id) AS apps FROM users ORDER BY id").all());
     break;
   }
   case 'unlink-sso': {
@@ -82,7 +84,15 @@ switch (cmd) {
     console.log(`${u.username} 의 Begent 계정 연결을 끊었습니다.`);
     break;
   }
+  case 'delegate': {
+    const u = getUser(a1);
+    if (!['on', 'off'].includes(a2)) { console.error('usage: delegate <username> on|off'); process.exit(1); }
+    if (a2 === 'on' && u.is_admin) { console.error('관리자 계정에는 대리 권한을 주지 않습니다. 일반 서비스 계정을 쓰세요.'); process.exit(1); }
+    db.prepare('UPDATE users SET can_delegate = ? WHERE id = ?').run(a2 === 'on' ? 1 : 0, u.id);
+    console.log(`${u.username} 대리 권한: ${a2}`);
+    break;
+  }
   default:
-    console.error('commands: create-admin | reset-password | token | tokens | revoke-tokens | users | unlink-sso');
+    console.error('commands: create-admin | reset-password | token | tokens | revoke-tokens | users | unlink-sso | delegate');
     process.exit(1);
 }

@@ -70,6 +70,8 @@ export function openDb(dataDir) {
   // SSO 로 새로 만든 사용자의 password_hash 는 '!sso' (로컬 로그인 불가)
   if (!cols.includes('sso_sub')) db.exec('ALTER TABLE users ADD COLUMN sso_sub TEXT');
   db.exec('CREATE UNIQUE INDEX IF NOT EXISTS users_sso_sub ON users(sso_sub) WHERE sso_sub IS NOT NULL');
+  // 마이그레이션: 대리 서비스 계정 (Begent 서비스가 SSO 사용자를 대신해 올리기, admin.js delegate)
+  if (!cols.includes('can_delegate')) db.exec('ALTER TABLE users ADD COLUMN can_delegate INTEGER NOT NULL DEFAULT 0');
 
   // 마이그레이션: 항목 종류(앱/전자책/음악/동영상)와 저자·아티스트
   const appCols = db.prepare('PRAGMA table_info(apps)').all().map((c) => c.name);
